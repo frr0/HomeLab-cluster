@@ -1,14 +1,23 @@
+# /etc/systemd/system/sentinel.service
 [Unit]
-Description=IoT Network Sentinel & Intrusion Detection Bot
-After=network.target
+Description=Network sentinel Telegram bot
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=rpi
-WorkingDirectory=/home/rpi/Admin-bot
-ExecStart=/usr/bin/python3 /home/rpi/Admin-bot/sentinel_bot.py
+WorkingDirectory=/home/rpi/network-sentinel
+ExecStart=/usr/bin/python3 /home/rpi/network-sentinel/sentinel_bot.py
 Restart=always
 RestartSec=15
+# arp-scan needs raw sockets; grant only that instead of running as root.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
 
 [Install]
 WantedBy=multi-user.target

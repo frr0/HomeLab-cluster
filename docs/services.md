@@ -1,46 +1,49 @@
-# Service Catalog & Port Allocation Matrix
+# Services and Ports
 
-## 1. Master Application Inventory
+Versions are the ones pinned in `k8s-manifests/` and `docker/docker-compose.yml`.
+Renovate keeps them current.
 
-All workloads run in the Kubernetes `homelab` namespace (or `kube-system` / `argocd`), mounting host directories for persistent state.
+## Applications
 
-| Application | Namespace | Container Image | Host Port (NodePort) | Local URL (LAN) | Remote URL (Tailscale) | Purpose & Persistence Layout |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Headlamp** | `kube-system` | `ghcr.io/headlamp-k8s/headlamp:latest` | `80` / `443` *(Ingress)* | `http://192.168.1.100` | `http://100.64.0.10` | Web UI for Kubernetes introspection, live logs, and web terminal. |
-| **ArgoCD** | `argocd` | `quay.io/argoproj/argocd:v3.6.1` | `30200` | `http://192.168.1.100:30200` | `http://100.64.0.10:30200` | GitOps continuous delivery engine synchronizing `k8s-manifests/`. |
-| **Homepage** | `homelab` | `ghcr.io/gethomepage/homepage:latest` | `30050` | `http://192.168.1.100:30050` | `http://100.64.0.10:30050` | Application launcher and system metrics dashboard (`homepage/config`). |
-| **Paperless-ngx** | `homelab` | `ghcr.io/paperless-ngx/paperless-ngx:latest` | `30082` | `http://192.168.1.100:30082` | `http://100.64.0.10:30082` | Document archiving and OCR. Backed by Redis cache (`paperless/data`, `media`). |
-| **Nextcloud** | `homelab` | `docker.io/library/nextcloud:apache` | `30080` | `http://192.168.1.100:30080` | `http://100.64.0.10:30080` | Self-hosted cloud storage, calendar, and contacts (`nextcloud/html`). |
-| **Firefly III** | `homelab` | `docker.io/fireflyiii/core:latest` | `30090` | `http://192.168.1.100:30090` | `http://100.64.0.10:30090` | Personal finance management and double-entry budgeting (`firefly/upload`). |
-| **Firefly Importer** | `homelab` | `docker.io/fireflyiii/data-importer:latest` | `30091` | `http://192.168.1.100:30091` | `http://100.64.0.10:30091` | Automated banking CSV / OFX ingestion tool. |
-| **Grafana** | `homelab` | `docker.io/grafana/grafana:latest` | `30030` | `http://192.168.1.100:30030` | `http://100.64.0.10:30030` | Telemetry visualizer (`monitoring/grafana_data`). |
-| **Prometheus** | `homelab` | `docker.io/prom/prometheus:latest` | `9090` *(Internal)* | `http://192.168.1.100:9090` | - | Time-series metrics engine (`monitoring/prometheus_data`). |
-| **Node Exporter** | `homelab` | `docker.io/prom/node-exporter:latest` | `9100` *(HostNet)* | `http://192.168.1.100:9100` | - | Host hardware telemetry DaemonSet (CPU, temperature, disks, net). |
-| **Pi-hole (RPI)** | Standalone | `pihole/pihole:latest` *(Native FTL)* | `53`, `80` | `http://192.168.1.20/admin` | `http://100.64.0.20/admin` | Network-wide ad-blocking and DNS sinkhole running on Raspberry Pi Zero W. |
-| **Cockpit** | Systemd | Fedora native cockpit daemon | `9090` | `https://192.168.1.100:9090` | `https://100.64.0.10:9090` | Linux operating system administration (storage, updates, journals). |
-| **Syncthing** | Systemd | Syncthing daemon | `8384` | `http://192.168.1.100:8384` | `http://100.64.0.10:8384` | Peer-to-peer data and vault synchronization Web GUI. |
-| **LocalSend** | Systemd | `localgo` daemon | `53317` | - | - | Headless local high-throughput file transfer listener. |
-
----
-
-## 2. Port Allocation Reference Matrix
-
-| Port | Protocol | Scope | Service Mapping |
+| Service | Where | Image | Access |
 | :--- | :--- | :--- | :--- |
-| **80** | HTTP | Ingress (Traefik) | Headlamp Web UI / HTTP Ingress Router |
-| **443** | HTTPS | Ingress (Traefik) | Traefik TLS Termination |
-| **6443** | HTTPS | TLS API | Kubernetes K3s API Server |
-| **8080** | HTTP | Internal Pod | Firefly III Core / Importer Container Endpoint |
-| **8384** | HTTP | Host / Mesh | Syncthing Web Management GUI |
-| **9090** | HTTP / HTTPS | Host / Pod | Cockpit Web Admin / Prometheus Metrics |
-| **9100** | HTTP | HostNetwork | Node Exporter Hardware Telemetry |
-| **22000** | TCP / UDP | Mesh / LAN | Syncthing Peer Sync Protocol (TLS 1.3 / QUIC) |
-| **30030** | HTTP | NodePort | Grafana Dashboard UI |
-| **30050** | HTTP | NodePort | Homepage Service Portal |
-| **30080** | HTTP | NodePort | Nextcloud Cloud Suite |
-| **30082** | HTTP | NodePort | Paperless-ngx Document Engine |
-| **30090** | HTTP | NodePort | Firefly III Personal Finance |
-| **30091** | HTTP | NodePort | Firefly III Data Importer |
-| **30200** | HTTP | NodePort | ArgoCD Continuous Delivery Console |
-| **41641** | UDP | Mesh | Tailscale WireGuard Encapsulation |
-| **53317** | TCP | LAN Local | LocalSend Headless File Receiver |
+| Headlamp | K3s, `kube-system` | `ghcr.io/headlamp-k8s/headlamp:v0.46.0` | `http://192.168.1.100/` (Traefik Ingress) |
+| Argo CD | K3s, `argocd` | upstream install manifests | `https://192.168.1.100:30200` |
+| Homepage | K3s, `homelab` | `ghcr.io/gethomepage/homepage:v2.8.0` | `:30050` |
+| Nextcloud | K3s, `homelab` | `nextcloud:35.0.3-apache` | `:30080` |
+| Paperless-ngx | K3s, `homelab` | `ghcr.io/paperless-ngx/paperless-ngx:3.5.1` | `:30082` |
+| Redis (Paperless) | K3s, `homelab` | `redis:7.4.12-alpine` | internal |
+| Firefly III | K3s, `homelab` | `fireflyiii/core:version-6.7.12` | `:30090` |
+| Firefly Data Importer | K3s, `homelab` | `fireflyiii/data-importer:version-2.3.5` | `:30091` |
+| MariaDB (Firefly) | K3s, `homelab` | `mariadb:10.11.20` | internal |
+| Prometheus | K3s, `homelab` | `prom/prometheus:v3.16.0` | internal (`:30092` in Compose) |
+| Grafana | K3s, `homelab` | `grafana/grafana:13.3.2` | `:30030` |
+| Node Exporter | K3s, `homelab` (DaemonSet, host network) | `prom/node-exporter:v1.13.1` | `:9100` |
+| Pi-hole | Pi Zero, native install | | `http://192.168.1.20/admin` |
+| Cockpit | Server, systemd | Fedora package | `https://192.168.1.100:9090` |
+| Syncthing | Server, systemd user unit | | `:8384` |
+| LocalSend (`localgo`) | Server, systemd | | `:53317` |
+
+All addresses work over Tailscale too (`100.64.0.10` for the server,
+`100.64.0.20` for the Pi).
+
+## Port map (server)
+
+| Port | Proto | Service |
+| :--- | :--- | :--- |
+| 80 / 443 | TCP | Traefik (Headlamp) |
+| 6443 | TCP | Kubernetes API |
+| 8384 | TCP | Syncthing UI |
+| 9090 | TCP | Cockpit |
+| 9100 | TCP | Node Exporter |
+| 22000 | TCP/UDP | Syncthing sync |
+| 30030 | TCP | Grafana |
+| 30050 | TCP | Homepage |
+| 30080 | TCP | Nextcloud |
+| 30082 | TCP | Paperless-ngx |
+| 30090 | TCP | Firefly III |
+| 30091 | TCP | Firefly Data Importer |
+| 30092 | TCP | Prometheus (Docker Compose only) |
+| 30200 | TCP | Argo CD (HTTPS) |
+| 41641 | UDP | Tailscale |
+| 53317 | TCP | LocalSend |

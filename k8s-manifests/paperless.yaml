@@ -5,8 +5,8 @@ metadata:
   namespace: homelab
 spec:
   ports:
-  - port: 6379
-    targetPort: 6379
+    - port: 6379
+      targetPort: 6379
   selector:
     app: paperless-redis
 ---
@@ -25,11 +25,25 @@ spec:
       labels:
         app: paperless-redis
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: redis
-        image: redis:7-alpine
-        ports:
-        - containerPort: 6379
+        - name: redis
+          image: redis:7.4.12-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
@@ -39,9 +53,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 8000
-    targetPort: 8000
-    nodePort: 30082
+    - port: 8000
+      targetPort: 8000
+      nodePort: 30082
   selector:
     app: paperless-web
 ---
@@ -52,6 +66,8 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: paperless-web
@@ -60,50 +76,79 @@ spec:
       labels:
         app: paperless-web
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: paperless
-        image: ghcr.io/paperless-ngx/paperless-ngx:latest
-        env:
-        - name: PAPERLESS_REDIS
-          value: redis://paperless-redis:6379
-        - name: PAPERLESS_TIME_ZONE
-          value: Europe/Rome
-        - name: PAPERLESS_URL
-          value: http://192.168.1.100:30082
-        - name: PAPERLESS_ALLOWED_HOSTS
-          value: "*"
-        - name: PAPERLESS_CSRF_ALLOWED_HOSTS
-          value: "http://localhost:30082,http://127.0.0.1:30082,http://100.64.0.10:30082,http://192.168.1.100:30082"
-        - name: PAPERLESS_SECRET_KEY
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: PAPERLESS_SECRET_KEY
-        ports:
-        - containerPort: 8000
-        volumeMounts:
-        - name: data
-          mountPath: /usr/src/paperless/data
-        - name: media
-          mountPath: /usr/src/paperless/media
-        - name: export
-          mountPath: /usr/src/paperless/export
-        - name: consume
-          mountPath: /usr/src/paperless/consume
+        - name: paperless
+          image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1
+          env:
+            - name: PAPERLESS_REDIS
+              value: redis://paperless-redis:6379
+            - name: PAPERLESS_TIME_ZONE
+              value: Europe/Rome
+            - name: PAPERLESS_URL
+              value: http://192.168.1.100:30082
+            - name: PAPERLESS_ALLOWED_HOSTS
+              value: "localhost,192.168.1.100,100.64.0.10"
+            - name: PAPERLESS_CSRF_TRUSTED_ORIGINS
+              value: "http://192.168.1.100:30082,http://100.64.0.10:30082"
+            - name: PAPERLESS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: PAPERLESS_SECRET_KEY
+            # Only used to create the first superuser; ignored afterwards.
+            - name: PAPERLESS_ADMIN_USER
+              value: admin
+            - name: PAPERLESS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: PAPERLESS_ADMIN_PASSWORD
+                  optional: true
+          ports:
+            - containerPort: 8000
+          # TCP probes: Django rejects HTTP probes whose Host is the pod IP.
+          startupProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 2Gi   # OCR of large PDFs is memory hungry
+          volumeMounts:
+            - name: data
+              mountPath: /usr/src/paperless/data
+            - name: media
+              mountPath: /usr/src/paperless/media
+            - name: export
+              mountPath: /usr/src/paperless/export
+            - name: consume
+              mountPath: /usr/src/paperless/consume
       volumes:
-      - name: data
-        hostPath:
-          path: /home/server/homelab-storage/paperless/data
-          type: DirectoryOrCreate
-      - name: media
-        hostPath:
-          path: /home/server/homelab-storage/paperless/media
-          type: DirectoryOrCreate
-      - name: export
-        hostPath:
-          path: /home/server/homelab-storage/paperless/export
-          type: DirectoryOrCreate
-      - name: consume
-        hostPath:
-          path: /home/server/homelab-storage/paperless/consume
-          type: DirectoryOrCreate
+        - name: data
+          hostPath:
+            path: /home/server/homelab-storage/paperless/data
+            type: DirectoryOrCreate
+        - name: media
+          hostPath:
+            path: /home/server/homelab-storage/paperless/media
+            type: DirectoryOrCreate
+        - name: export
+          hostPath:
+            path: /home/server/homelab-storage/paperless/export
+            type: DirectoryOrCreate
+        - name: consume
+          hostPath:
+            path: /home/server/homelab-storage/paperless/consume
+            type: DirectoryOrCreate

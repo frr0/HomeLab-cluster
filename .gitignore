@@ -38,7 +38,6 @@ upload/
 media/
 consume/
 export/
-influxdb_data/
 prometheus_data/
 grafana_data/
 

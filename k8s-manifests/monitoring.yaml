@@ -5,8 +5,8 @@ metadata:
   namespace: homelab
 spec:
   ports:
-  - port: 9100
-    targetPort: 9100
+    - port: 9100
+      targetPort: 9100
   selector:
     app: node-exporter
 ---
@@ -24,38 +24,58 @@ spec:
       labels:
         app: node-exporter
     spec:
+      automountServiceAccountToken: false
       hostPID: true
       hostNetwork: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
       containers:
-      - name: node-exporter
-        image: prom/node-exporter:latest
-        args:
-        - --path.procfs=/host/proc
-        - --path.rootfs=/rootfs
-        - --path.sysfs=/host/sys
-        - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)
-        ports:
-        - containerPort: 9100
-        volumeMounts:
-        - name: proc
-          mountPath: /host/proc
-          readOnly: true
-        - name: sys
-          mountPath: /host/sys
-          readOnly: true
-        - name: rootfs
-          mountPath: /rootfs
-          readOnly: true
+        - name: node-exporter
+          image: prom/node-exporter:v1.13.1
+          args:
+            - --path.procfs=/host/proc
+            - --path.rootfs=/rootfs
+            - --path.sysfs=/host/sys
+            - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)
+          ports:
+            - containerPort: 9100
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 9100
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: rootfs
+              mountPath: /rootfs
+              readOnly: true
+              mountPropagation: HostToContainer
       volumes:
-      - name: proc
-        hostPath:
-          path: /proc
-      - name: sys
-        hostPath:
-          path: /sys
-      - name: rootfs
-        hostPath:
-          path: /
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: rootfs
+          hostPath:
+            path: /
 ---
 apiVersion: v1
 kind: Service
@@ -64,8 +84,8 @@ metadata:
   namespace: homelab
 spec:
   ports:
-  - port: 9090
-    targetPort: 9090
+    - port: 9090
+      targetPort: 9090
   selector:
     app: prometheus
 ---
@@ -76,6 +96,9 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  # The TSDB is locked by a single process.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: prometheus
@@ -84,29 +107,55 @@ spec:
       labels:
         app: prometheus
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
       containers:
-      - name: prometheus
-        image: prom/prometheus:latest
-        args:
-        - --config.file=/etc/prometheus/prometheus.yml
-        - --storage.tsdb.path=/prometheus
-        - --storage.tsdb.retention.time=15d
-        ports:
-        - containerPort: 9090
-        volumeMounts:
-        - name: config
-          mountPath: /etc/prometheus/prometheus.yml
-        - name: data
-          mountPath: /prometheus
+        - name: prometheus
+          image: prom/prometheus:v3.16.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=15d
+            - --storage.tsdb.retention.size=5GB
+          ports:
+            - containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
       volumes:
-      - name: config
-        hostPath:
-          path: /home/server/homelab-storage/monitoring/prometheus.yml
-          type: File
-      - name: data
-        hostPath:
-          path: /home/server/homelab-storage/monitoring/prometheus_data
-          type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          hostPath:
+            path: /home/server/homelab-storage/monitoring/prometheus_data
+            type: DirectoryOrCreate
 ---
 apiVersion: v1
 kind: Service
@@ -116,9 +165,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 3000
-    targetPort: 3000
-    nodePort: 30030
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30030
   selector:
     app: grafana
 ---
@@ -129,6 +178,9 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  # SQLite database on hostPath: single writer only.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: grafana
@@ -137,35 +189,58 @@ spec:
       labels:
         app: grafana
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: grafana
-        image: grafana/grafana:latest
-        env:
-        - name: GF_SECURITY_ADMIN_USER
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: GRAFANA_ADMIN_USER
-        - name: GF_SECURITY_ADMIN_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: GRAFANA_ADMIN_PASSWORD
-        - name: GF_USERS_ALLOW_SIGN_UP
-          value: "false"
-        ports:
-        - containerPort: 3000
-        volumeMounts:
-        - name: data
-          mountPath: /var/lib/grafana
-        - name: provisioning
-          mountPath: /etc/grafana/provisioning
+        - name: grafana
+          image: grafana/grafana:13.3.2
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: GRAFANA_ADMIN_USER
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: GRAFANA_ADMIN_PASSWORD
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+          ports:
+            - containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
       volumes:
-      - name: data
-        hostPath:
-          path: /home/server/homelab-storage/monitoring/grafana_data
-          type: DirectoryOrCreate
-      - name: provisioning
-        hostPath:
-          path: /home/server/homelab-storage/monitoring/provisioning
-          type: DirectoryOrCreate
+        - name: data
+          hostPath:
+            path: /home/server/homelab-storage/monitoring/grafana_data
+            type: DirectoryOrCreate
+        - name: datasources
+          configMap:
+            name: grafana-datasources

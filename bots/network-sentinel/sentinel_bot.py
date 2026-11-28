@@ -13,12 +13,8 @@ import subprocess
 import urllib.request
 import urllib.parse
 import logging
-from typing import Dict, Set, Tuple
 
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    level=logging.INFO
-)
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s", level=logging.INFO)
 logger = logging.getLogger("network-sentinel")
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -28,7 +24,7 @@ def load_config() -> dict:
     if not os.path.exists(CONFIG_PATH):
         logger.error(f"Configuration file not found at {CONFIG_PATH}")
         sys.exit(1)
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -42,12 +38,12 @@ GRACE_CYCLES = int(CONFIG.get("anti_flapping_grace_cycles", 10))
 KNOWN_DEVICES = {k.upper(): v for k, v in CONFIG.get("known_devices", {}).items()}
 
 # State: mac -> missed_cycles
-missed_counts: Dict[str, int] = {}
-active_devices: Dict[str, str] = {}  # mac -> ip
+missed_counts: dict[str, int] = {}
+active_devices: dict[str, str] = {}  # mac -> ip
 
 
 def send_telegram(chat_id: int, text: str):
-    if not BOT_TOKEN:
+    if not BOT_TOKEN or "YOUR_TELEGRAM_BOT_TOKEN" in BOT_TOKEN:
         logger.warning(f"Telegram notification skipped (no token): {text}")
         return
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -64,15 +60,12 @@ def notify_admins(text: str):
         send_telegram(uid, text)
 
 
-def perform_network_scan() -> Dict[str, str]:
+def perform_network_scan() -> dict[str, str]:
     """Scans the subnet using arp-scan or falls back to /proc/net/arp."""
-    results: Dict[str, str] = {}
+    results: dict[str, str] = {}
     try:
         proc = subprocess.run(
-            ["arp-scan", "--interface", INTERFACE, "--localnet", "-q"],
-            capture_output=True,
-            text=True,
-            timeout=25
+            ["arp-scan", "--interface", INTERFACE, "--localnet", "-q"], capture_output=True, text=True, timeout=25
         )
         for line in proc.stdout.splitlines():
             parts = line.split()
@@ -82,7 +75,7 @@ def perform_network_scan() -> Dict[str, str]:
     except (FileNotFoundError, subprocess.SubprocessError):
         # Fallback to kernel neighbor table
         try:
-            with open("/proc/net/arp", "r", encoding="utf-8") as f:
+            with open("/proc/net/arp", encoding="utf-8") as f:
                 lines = f.readlines()[1:]
             for line in lines:
                 parts = line.split()

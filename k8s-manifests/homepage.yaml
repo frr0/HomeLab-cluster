@@ -6,9 +6,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 3000
-    targetPort: 3000
-    nodePort: 30050
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30050
   selector:
     app: homepage
 ---
@@ -19,6 +19,8 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: homepage
@@ -27,23 +29,39 @@ spec:
       labels:
         app: homepage
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: homepage
-        image: ghcr.io/gethomepage/homepage:latest
-        env:
-        - name: PUID
-          value: "1000"
-        - name: PGID
-          value: "1000"
-        - name: HOMEPAGE_ALLOWED_HOSTS
-          value: "*"
-        ports:
-        - containerPort: 3000
-        volumeMounts:
-        - name: config
-          mountPath: /app/config
+        - name: homepage
+          image: ghcr.io/gethomepage/homepage:v2.8.0
+          env:
+            - name: PUID
+              value: "1000"
+            - name: PGID
+              value: "1000"
+            - name: HOMEPAGE_ALLOWED_HOSTS
+              value: "192.168.1.100:30050,100.64.0.10:30050"
+          ports:
+            - containerPort: 3000
+          # TCP probes: HTTP probes would be rejected by the allowed-hosts check.
+          readinessProbe:
+            tcpSocket:
+              port: 3000
+          livenessProbe:
+            tcpSocket:
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
       volumes:
-      - name: config
-        hostPath:
-          path: /home/server/homelab-storage/homepage/config
-          type: DirectoryOrCreate
+        - name: config
+          hostPath:
+            path: /home/server/homelab-storage/homepage/config
+            type: DirectoryOrCreate

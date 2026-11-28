@@ -1,94 +1,70 @@
-# Telegram Bots Ecosystem (Mobile DevOps)
+# Telegram Bots
 
-## 1. Ecosystem Overview
+I wanted to check and operate the homelab from my phone without opening SSH or
+exposing anything. The answer was small Telegram bots. They use long polling
+(`getUpdates`), so they only make outbound HTTPS connections and need no
+inbound ports.
 
-Mobile administration does not require opening manual SSH sessions or exposing terminal ports to the Internet. The infrastructure is governed by **4 specialized Telegram bots**, each handling distinct operational responsibilities:
+All three are single-file Python scripts using only the standard library, so
+they run as-is on Fedora, CachyOS and the Pi Zero's 32-bit Raspberry Pi OS.
+
+| Bot | Runs on | Talks to | Main commands |
+| :--- | :--- | :--- | :--- |
+| [cluster-bot](../bots/cluster-bot) | Workstation (systemd user unit) | Kubernetes API via `kubectl`, as ServiceAccount `cluster-bot` | `/menu`, `/power`, `/pods [ns]`, `/top`, `/apps`, `/restart`, `/logs`, `/events`, `/nodes` |
+| [docker-admin-bot](../bots/docker-admin-bot) | Host running the Compose stack | Docker CLI | `/menu`, `/webapps`, `/stats`, inline start/stop/restart/logs |
+| [network-sentinel](../bots/network-sentinel) | Raspberry Pi Zero W (systemd) | `arp-scan` or `/proc/net/arp` | none: it only sends alerts |
+
+A fourth bot, an LLM assistant that runs on the workstation, is a separate
+project and not part of this repo.
 
 ```mermaid
-flowchart TD
-    User["Mobile Endpoint (Telegram App)"]
-
-    subgraph Bot1_Box["🤖 Bot 1: AIbot (Workstation)"]
-        AI_Service["aibot.service\n(systemd user daemon)"]
-        AI_Engine["CLI Engine Bridge\n+ MCP Tools (Obsidian, Docker, Web)"]
-        AI_Service <--> AI_Engine
-    end
-
-    subgraph Bot2_Box["🐳 Bot 2: Docker Admin-Bot (Workstation)"]
-        Docker_Service["admin-bot.service\n(Zero-dependency Python < 15MB RAM)"]
-        Docker_Engine["Docker Engine API / CLI\n(Status badges & restart buttons)"]
-        Docker_Service <--> Docker_Engine
-    end
-
-    subgraph Bot3_Box["📡 Bot 3: Network Sentinel (Raspberry Pi Zero W)"]
-        Sentinel_Service["sentinel.service\n(24/7 background watchdog)"]
-        Sentinel_Engine["Continuous ARP Scanner\n+ Anti-Flapping Filter & Intrusion Alerts"]
-        Sentinel_Service <--> Sentinel_Engine
-    end
-
-    subgraph Bot4_Box["☸️ Bot 4: K3s Cluster Admin (Workstation)"]
-        Cluster_Service["cluster-bot.service\n(@YourClusterBot)"]
-        Cluster_Engine["Kubernetes API / Metrics Server\n(Power Scale, Pods, Logs, Rollout Restart)"]
-        Cluster_Service <--> Cluster_Engine
-    end
-
-    User <-->|"Natural language prompts & approval actions"| AI_Service
-    User <-->|"🟢/🔴 Inline start/stop container buttons"| Docker_Service
-    User <-->|"Intruder alerts & presence notifications"| Sentinel_Service
-    User <-->|"☸️ Scale-to-0, CPU/RAM metrics, live pod logs"| Cluster_Service
+flowchart LR
+    Phone["Telegram on the phone"]
+    Phone <-->|HTTPS long polling| TG["Telegram Bot API"]
+    TG <--> CB["cluster-bot"] -->|kubectl as SA cluster-bot| K3s["K3s API"]
+    TG <--> DB["docker-admin-bot"] -->|docker CLI| Docker["Docker Engine"]
+    TG <--> NS["network-sentinel"] -->|arp-scan| LAN["Home LAN"]
 ```
 
----
+## cluster-bot
 
-## 2. Bot Profiles & Functional Breakdown
+- **`/power`**: scales every Deployment in `homelab` to 0 or 1, or toggles
+  single apps (Nextcloud, Paperless, Firefly, Grafana...). This is how the
+  server gets "switched off" without shutting down the node.
+- **`/pods`**: status icon, ready count and restarts per pod.
+- **`/top`**: CPU and memory from metrics-server.
+- **`/apps`**: HTTP check of every web app, with LAN and Tailscale links.
+- **`/restart`, `/logs`**: rollout restart and last log lines of a Deployment.
+- **`/events`**: recent cluster events, warnings first.
 
-### 🤖 Bot 1: AIbot (Autonomous Development Assistant)
-- **Host**: ThinkPad Workstation
-- **Role**: AI assistant and pair-programming bridge directly on the workstation.
-- **Architecture**: Async `aiohttp` event loop connected via bidirectional IPC pipe to local agentic CLI engines.
-- **Capabilities**:
-  - Receives natural language tasks and technical queries from mobile.
-  - Interactive multi-choice question parser: transforms AI questions into clickable inline Telegram buttons.
-  - Interacts with local tools via Model Context Protocol (MCP) servers (Obsidian Vault, local Docker, web searches).
+Its permissions are defined in
+[`k8s-manifests/cluster-bot-rbac.yaml`](../k8s-manifests/cluster-bot-rbac.yaml):
+read-only for pods, events, nodes and metrics; in `homelab` it can only scale,
+restart and read logs of Deployments. It cannot read Secrets or exec into
+pods.
 
-### 🐳 Bot 2: Docker Admin-Bot (Container Manager)
-- **Host**: ThinkPad Workstation
-- **Role**: Mobile container control panel for local development containers.
-- **Footprint**: Written in pure Python standard library (< 15 MB RAM).
-- **Capabilities**:
-  - Live container status indicators (`🟢 Running`, `🔴 Stopped`).
-  - Interactive inline action buttons to start, stop, or restart containers.
-  - In-chat log streaming without terminal access.
-  - Fast URL generator for WireGuard and LAN endpoints.
+## docker-admin-bot
 
-### 📡 Bot 3: Network Sentinel (IoT Intrusion Watchdog)
-- **Host**: Raspberry Pi Zero W (`100.64.0.20`)
-- **Role**: 24/7 local wireless and wired network watchdog.
-- **Footprint**: Single-core ARMv6, consumes < 15 MB RAM, power draw < 1 Watt.
-- **Capabilities**:
-  - Periodic ARP discovery across the subnet.
-  - **Anti-Flapping Filter with Grace Period**: Prevents false disconnect alarms caused by modern smartphone Wi-Fi power-save sleep states by requiring 10 consecutive missed scans before marking an endpoint offline.
-  - **Intrusion Alerts**: Instantly notifies administrators if an unknown MAC address joins the network.
-  - Commands: `/check_wifi`, `/devices_nearby`, `/status`.
+The same idea for the Docker Compose stack: a menu of containers with
+start/stop/restart/logs buttons, links to each web UI, and host RAM, load and
+disk (`/stats`). Commands are built as argument lists and run without a shell.
+Container names coming back from Telegram buttons are checked against a strict
+pattern first.
 
-### ☸️ Bot 4: K3s Cluster Admin-Bot (Kubernetes Remote Manager)
-- **Host**: ThinkPad Workstation / Server
-- **Role**: Remote cluster administration, observability, and power management.
-- **Key Capabilities**:
-  - **🔌 Power Management (`/power`)**:
-    - `🛑 SCALE TO 0`: Instantly scales non-essential application deployments in `homelab` to 0 replicas, freeing server CPU and RAM.
-    - `▶️ SCALE TO 1`: Restores all webapps and database dependencies in sequence.
-    - `🎛️ Individual Workloads`: Single-tap toggles for specific deployments (`Nextcloud`, `Paperless`, `Firefly`, `Grafana`, etc.).
-  - **📊 Live Pod Telemetry (`/pods`)**: Status badges, restart counters, container ages, and namespace switching.
-  - **⚡ Resource Consumption (`/top`)**: Real-time CPU and Memory utilization per node and per pod.
-  - **🔄 Rolling Restarts (`/restart`)**: Zero-downtime rolling deployment restarts.
-  - **📜 Container Logs (`/logs`)**: Streams recent container log lines directly into Telegram chat.
-  - **⚠️ Cluster Event Stream (`/events`)**: Instant diagnostic views of warnings, failed health probes, or image pull issues.
+## network-sentinel
 
----
+Runs every 60 seconds on the Pi Zero:
 
-## 3. Security Model
+1. `arp-scan --localnet`, or `/proc/net/arp` if `arp-scan` is missing.
+2. A MAC address that isn't in `known_devices` triggers an alert.
+3. A device is reported as gone only after 10 consecutive missed scans.
+   Phones drop off Wi-Fi when locked, and without this grace period the bot
+   would send a "left / came back" message every few minutes.
 
-- **Telegram User ID Whitelist**: Every bot strictly validates `from_user.id` on incoming updates.
-- **Zero Public Ingress**: Bots connect outward to Telegram API servers via HTTPS long-polling (`getUpdates`). No inbound webhook ports are exposed.
-- **Sanitized Secrets**: Bot tokens and user ID whitelists are stored strictly in ignored configuration files (`config.json`).
+## Common security model
+
+- Every update is checked against `allowed_user_ids` before anything runs.
+  Rejected attempts are logged.
+- Tokens and IDs live in `config.json`, which is git-ignored. Only
+  `config.example.json` is committed.
+- No webhooks, no inbound ports.

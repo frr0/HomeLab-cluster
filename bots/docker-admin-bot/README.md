@@ -1,17 +1,26 @@
-# Docker Compose Telegram Admin Bot
+# docker-admin-bot
 
-A lightweight, zero-dependency Python bot that provides mobile interactive control over standalone Docker Compose services.
+Telegram bot for the Docker Compose version of the stack
+([`docker/`](../../docker)). Python standard library only.
 
-## Features
+- Container list with status, plus inline start / stop / restart / logs buttons
+- `/webapps`: links to every web UI, with running state
+- `/stats`: host RAM, load average and disk usage
+- Start and stop of the whole stack through `docker/manage.sh`
 
-- **Container Status Dashboard**: Real-time status indicators (`🟢 Running`, `🔴 Stopped`).
-- **Inline Action Buttons**: Start, stop, or restart individual containers or entire stacks with a single tap.
-- **Log Streaming**: Read live container log streams without opening SSH shells.
-- **URL Generators**: Fast generation of direct LAN and WireGuard access links.
+Commands are built as argument lists and never go through a shell. Container
+names coming back from Telegram callback buttons are validated against
+`[A-Za-z0-9][A-Za-z0-9_.-]*` before use. Only user IDs in `allowed_user_ids` are
+served.
 
-## Configuration
+## Setup
 
-Copy `config.example.json` to `config.json` and set your credentials:
 ```bash
-cp config.example.json config.json
+cp config.example.json config.json   # token, user IDs, path to docker/
+chmod 600 config.json
+python3 bot.py
 ```
+
+The user running it needs access to the Docker socket, which is equivalent to
+root on that host. Run it only where that is acceptable (here: my own
+workstation).

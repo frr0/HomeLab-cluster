@@ -1,3 +1,6 @@
+# Applied once by hand (kubectl apply -f bootstrap/argocd-application.yaml).
+# Argo CD then keeps k8s-manifests/ (rendered through its kustomization.yaml)
+# in sync with the main branch.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -8,11 +11,11 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: 'https://github.com/your-username/HomeLab-cluster.git'
-    targetRevision: HEAD
+    repoURL: https://github.com/frr0/HomeLab-cluster.git
+    targetRevision: main
     path: k8s-manifests
   destination:
-    server: 'https://kubernetes.default.svc'
+    server: https://kubernetes.default.svc
     namespace: homelab
   syncPolicy:
     automated:

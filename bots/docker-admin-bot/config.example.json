@@ -1,5 +1,5 @@
 {
-  "bot_token": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz_SAMPLE",
+  "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
   "webapp_dir": "/home/workstation/HomeLab-cluster/docker",
   "allowed_user_ids": [
     123456789

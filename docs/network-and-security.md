@@ -1,84 +1,71 @@
-# Network Architecture & Security Hardening
+# Network and Security
 
-## 1. Zero-Trust Mesh Network: Tailscale WireGuard
+## Tailscale tailnet
 
-Every physical and mobile device within the ecosystem participates in a private, WireGuard-encrypted mesh network (Tailscale):
+All devices (server, Pi, workstation, phone) are on one Tailscale tailnet.
 
-- **Zero Inbound Port Forwarding**: The edge router has no forwarded ports; perimeter firewalls remain completely closed to inbound Internet scanning.
-- **Cryptographic Device Verification**: Inter-node handshakes leverage asymmetric WireGuard public-key cryptography.
-- **MagicDNS**: Internal service discovery resolves hostnames (`fedora-server`, `cachyos-thinkpad`, `raspberrypi`) directly across the mesh overlay.
+- **No port forwarding** on the home router. Nothing in the homelab is reachable
+  from the Internet.
+- **MagicDNS** resolves `fedora-server`, `raspberrypi` and `cachyos-thinkpad`
+  across the tailnet.
+- **Tailscale ACLs** are the access boundary. Inside the tailnet the apps are
+  plain HTTP on NodePorts; WireGuard encrypts the transport.
 
 ```mermaid
-flowchart TD
-    subgraph PublicInternet["Untrusted Public Networks (Café, Hotel, 5G Cell)"]
-        UntrustedClient["Mobile Client / Laptop"]
-    end
-
-    subgraph TailnetMesh["🔒 Private Tailscale Mesh Overlay (WireGuard End-to-End)"]
-        Tunnel["Encrypted WireGuard Channel"]
-        ExitRouter["fedora-server (Exit Node)\n(100.64.0.10)"]
-        RPISinkhole["raspberrypi (Pi-hole DNS)\n(100.64.0.20)"]
-    end
-
-    subgraph TargetWorld["Global Internet"]
-        TargetWeb["Public Internet Destinations"]
-    end
-
-    UntrustedClient -->|"Encrypted Tunnel"| Tunnel --> ExitRouter
-    ExitRouter -->|"Secure NAT / Masquerade"| TargetWeb
-    Tunnel -.->|"All DNS Queries Filtered"| RPISinkhole
+flowchart LR
+    Client["Phone / laptop\non public Wi-Fi"] -->|WireGuard| Exit["fedora-server\n(exit node)"]
+    Exit -->|NAT| Internet["Internet"]
+    Client -.->|DNS| Pihole["raspberrypi\nPi-hole"]
 ```
 
----
+## Exit node
 
-## 2. Secure Routing: Fedora Server Exit Node
+On untrusted Wi-Fi the phone can route all traffic through the server.
 
-The Fedora Server operates as an authenticated Tailscale Exit Node, allowing client devices to tunnel all Internet traffic through the secure home fiber link when connected to untrusted public networks:
+`/etc/sysctl.d/99-tailscale.conf`:
 
-### Kernel Configuration (`/etc/sysctl.d/99-tailscale.conf`)
 ```ini
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
 ```
 
-### Firewall Routing Rules (Firewalld)
-```bash
-# Enable IP masquerading on the external interface
-sudo firewall-cmd --zone=FedoraServer --add-masquerade --permanent
+firewalld:
 
-# Permit WireGuard UDP encapsulation
+```bash
+sudo firewall-cmd --zone=FedoraServer --add-masquerade --permanent
 sudo firewall-cmd --zone=FedoraServer --add-port=41641/udp --permanent
 sudo firewall-cmd --reload
 ```
 
----
+## Pi-hole on the Pi Zero
 
-## 3. Network-Wide DNS Sinkhole: Pi-hole on Raspberry Pi Zero W
+The Pi is the DNS server of the tailnet (Tailscale admin console, "Override
+local DNS"), so every device on Tailscale gets ad and tracker blocking
+wherever it is. The home router is left untouched, so other people in the house
+are not affected.
 
-The Raspberry Pi Zero W node (`100.64.0.20`) acts as a dedicated **DNS Sinkhole** for the entire Tailscale mesh network:
+`1.1.1.1` is configured as a secondary nameserver in Tailscale. If the Pi is
+down, DNS keeps working, just without filtering.
 
-- **Zero Domestic Router Disruption**: The domestic ISP router remains completely stock; other household devices are untouched.
-- **Mesh-Wide Protection**: In the Tailscale Admin Console, `100.64.0.20` is designated as the primary nameserver with **"Override local DNS"** enabled. All mesh-connected smartphones, laptops, and servers automatically benefit from ad, tracker, and malware blocking.
-- **Resilient Fallback**: Upstream fallback resolvers (`1.1.1.1` and `1.0.0.1`) are configured. If the Raspberry Pi undergoes maintenance, DNS resolution seamlessly fails over without dropping connection.
-- **Web Console**: `http://192.168.1.20/admin` (LAN) or `http://100.64.0.20/admin` (Tailscale).
+## Syncthing and LocalSend
 
----
+- **Syncthing** syncs my notes between workstation, phone and server over the
+  tailnet or LAN (port `22000`). User lingering (`loginctl enable-linger`) keeps
+  it running without a login session.
+- **LocalSend** (`localgo.service`, port `53317`) handles quick LAN file
+  transfers to the server.
 
-## 4. Continuous Peer-to-Peer Data Synchronization: Syncthing
+Syncthing is not a backup: it replicates deletions and corruption too. See the
+[runbook](operations-runbook.md#backups) for what is backed up and how.
 
-Application documentation, notes, and personal data are replicated across nodes via **Syncthing**:
+## Security model: what is done and what isn't
 
-- **Mesh Topology**: Workstation (`cachyos-thinkpad`), Mobile (`Motorola Edge 50 Neo`), and Server (`fedora-server`).
-- **Direct High-Speed Transport**: Communicates directly over port `22000` (QUIC / TLS 1.3) via LAN and Tailscale interfaces with zero cloud intermediary dependencies.
-- **System Lingering**: Linux lingering is enabled (`loginctl enable-linger $USER`) to ensure syncthing daemons continue running after terminal logout.
-- **Kernel Inotify Watchers**: File modifications are instantly captured at the Linux kernel level with a 10-second debounce safety timer to avoid write collisions.
-
----
-
-## 5. Headless Local High-Bandwidth Transfer: LocalSend (`localgo`)
-
-For multi-gigabyte backup and asset transfers across LAN (e.g., database dumps, media libraries):
-
-- **Daemon Binary**: `localgo` (LocalSend CLI daemon).
-- **System Service**: Managed by systemd (`localgo.service`) on port `53317` with auto-accept configured to save directly into `~/Downloads`.
-- **Throughput**: Achieves full line-rate gigabit LAN speeds (> 25 MB/s).
+| Area | Current state | Next step |
+| :--- | :--- | :--- |
+| Exposure | Tailscale only, no forwarded ports | Tailscale ACLs per device/tag |
+| Transport to apps | WireGuard; HTTP inside the tailnet | Tailscale certificates on Traefik, HTTPS everywhere |
+| App authentication | Each app's own login | SSO (e.g. Authelia or Pocket ID) in front of Traefik |
+| Kubernetes RBAC | Headlamp without permissions of its own (users bring a token); read-only `headlamp-viewer`; scoped `cluster-bot` SA | Short-lived tokens only, no static SA token for the bot |
+| Secrets | Never in Git; applied by hand | Sealed Secrets or SOPS + age |
+| Workloads | Pinned images, resource limits, probes; non-root and no capabilities where possible | NetworkPolicies, Pod Security Admission `baseline` on `homelab` |
+| Bots | User-ID whitelist, outbound long polling only, no shell, validated input | Rate limiting, audit log of commands |

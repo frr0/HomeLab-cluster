@@ -1,14 +1,20 @@
+# systemd user unit: ~/.config/systemd/user/cluster-bot.service
+# %h expands to the home directory of the user running it.
 [Unit]
-Description=K3s Cluster Telegram Admin Bot
-After=network.target
+Description=K3s cluster Telegram bot
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=workstation
-WorkingDirectory=/home/workstation/HomeLab-cluster/bots/cluster-bot
-ExecStart=/usr/bin/python3 /home/workstation/HomeLab-cluster/bots/cluster-bot/bot.py
+WorkingDirectory=%h/HomeLab-cluster/bots/cluster-bot
+# Scoped ServiceAccount, not the admin kubeconfig (see README.md)
+Environment=KUBECONFIG=%h/.kube/cluster-bot.kubeconfig
+ExecStart=/usr/bin/python3 %h/HomeLab-cluster/bots/cluster-bot/bot.py
 Restart=always
 RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=default.target

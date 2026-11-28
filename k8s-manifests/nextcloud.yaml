@@ -6,9 +6,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 80
-    targetPort: 80
-    nodePort: 30080
+    - port: 80
+      targetPort: 80
+      nodePort: 30080
   selector:
     app: nextcloud
 ---
@@ -19,6 +19,9 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  # hostPath storage: never run two pods on the same data directory.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: nextcloud
@@ -27,21 +30,42 @@ spec:
       labels:
         app: nextcloud
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: nextcloud
-        image: nextcloud:apache
-        env:
-        - name: APACHE_DISABLE_REWRITE_IP
-          value: "1"
-        - name: TRUSTED_PROXIES
-          value: "127.0.0.1,10.42.0.0/16,192.168.1.100"
-        ports:
-        - containerPort: 80
-        volumeMounts:
-        - name: html
-          mountPath: /var/www/html
+        - name: nextcloud
+          # Nextcloud cannot be downgraded: bump one major at a time.
+          image: nextcloud:35.0.3-apache
+          env:
+            - name: APACHE_DISABLE_REWRITE_IP
+              value: "1"
+            - name: TRUSTED_PROXIES
+              value: "127.0.0.1,10.42.0.0/16,192.168.1.100"
+          ports:
+            - containerPort: 80
+          # First start and upgrades run migrations: allow up to 10 minutes.
+          startupProbe:
+            tcpSocket:
+              port: 80
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 80
+          livenessProbe:
+            tcpSocket:
+              port: 80
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: html
+              mountPath: /var/www/html
       volumes:
-      - name: html
-        hostPath:
-          path: /home/server/homelab-storage/nextcloud/html
-          type: DirectoryOrCreate
+        - name: html
+          hostPath:
+            path: /home/server/homelab-storage/nextcloud/html
+            type: DirectoryOrCreate

@@ -5,8 +5,8 @@ metadata:
   namespace: homelab
 spec:
   ports:
-  - port: 3306
-    targetPort: 3306
+    - port: 3306
+      targetPort: 3306
   selector:
     app: firefly-db
 ---
@@ -17,6 +17,10 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  # Two MariaDB processes on the same hostPath datadir would corrupt it,
+  # so the old pod must be gone before the new one starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: firefly-db
@@ -25,34 +29,49 @@ spec:
       labels:
         app: firefly-db
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: mariadb
-        image: mariadb:10.11
-        env:
-        - name: MYSQL_ROOT_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: FIREFLY_DB_ROOT_PASSWORD
-        - name: MYSQL_DATABASE
-          value: firefly
-        - name: MYSQL_USER
-          value: firefly
-        - name: MYSQL_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: FIREFLY_DB_PASSWORD
-        ports:
-        - containerPort: 3306
-        volumeMounts:
-        - name: db-data
-          mountPath: /var/lib/mysql
+        - name: mariadb
+          image: mariadb:10.11.20
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: FIREFLY_DB_ROOT_PASSWORD
+            - name: MYSQL_DATABASE
+              value: firefly
+            - name: MYSQL_USER
+              value: firefly
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: FIREFLY_DB_PASSWORD
+          ports:
+            - containerPort: 3306
+          readinessProbe:
+            tcpSocket:
+              port: 3306
+          livenessProbe:
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/mysql
       volumes:
-      - name: db-data
-        hostPath:
-          path: /home/server/homelab-storage/firefly/db_data
-          type: DirectoryOrCreate
+        - name: db-data
+          hostPath:
+            path: /home/server/homelab-storage/firefly/db_data
+            type: DirectoryOrCreate
 ---
 apiVersion: v1
 kind: Service
@@ -62,9 +81,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 8080
-    targetPort: 8080
-    nodePort: 30090
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30090
   selector:
     app: firefly-app
 ---
@@ -75,6 +94,8 @@ metadata:
   namespace: homelab
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: firefly-app
@@ -83,44 +104,63 @@ spec:
       labels:
         app: firefly-app
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: firefly-core
-        image: fireflyiii/core:latest
-        env:
-        - name: DB_HOST
-          value: firefly-db
-        - name: DB_PORT
-          value: "3306"
-        - name: DB_CONNECTION
-          value: mysql
-        - name: DB_DATABASE
-          value: firefly
-        - name: DB_USERNAME
-          value: firefly
-        - name: DB_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: FIREFLY_DB_PASSWORD
-        - name: APP_KEY
-          valueFrom:
-            secretKeyRef:
-              name: homelab-secrets
-              key: FIREFLY_APP_KEY
-        - name: APP_URL
-          value: http://192.168.1.100:30090
-        - name: TZ
-          value: Europe/Rome
-        ports:
-        - containerPort: 8080
-        volumeMounts:
-        - name: upload
-          mountPath: /var/www/html/storage/upload
+        - name: firefly-core
+          image: fireflyiii/core:version-6.7.12
+          env:
+            - name: DB_HOST
+              value: firefly-db
+            - name: DB_PORT
+              value: "3306"
+            - name: DB_CONNECTION
+              value: mysql
+            - name: DB_DATABASE
+              value: firefly
+            - name: DB_USERNAME
+              value: firefly
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: FIREFLY_DB_PASSWORD
+            - name: APP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: homelab-secrets
+                  key: FIREFLY_APP_KEY
+            - name: APP_URL
+              value: http://192.168.1.100:30090
+            - name: TZ
+              value: Europe/Rome
+          ports:
+            - containerPort: 8080
+          startupProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: upload
+              mountPath: /var/www/html/storage/upload
       volumes:
-      - name: upload
-        hostPath:
-          path: /home/server/homelab-storage/firefly/upload
-          type: DirectoryOrCreate
+        - name: upload
+          hostPath:
+            path: /home/server/homelab-storage/firefly/upload
+            type: DirectoryOrCreate
 ---
 apiVersion: v1
 kind: Service
@@ -130,9 +170,9 @@ metadata:
 spec:
   type: NodePort
   ports:
-  - port: 8080
-    targetPort: 8080
-    nodePort: 30091
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30091
   selector:
     app: firefly-importer
 ---
@@ -151,15 +191,30 @@ spec:
       labels:
         app: firefly-importer
     spec:
+      automountServiceAccountToken: false
       containers:
-      - name: importer
-        image: fireflyiii/data-importer:latest
-        env:
-        - name: FIREFLY_III_URL
-          value: http://firefly-app:8080
-        - name: VANITY_URL
-          value: http://192.168.1.100:30090
-        - name: USE_SUDO
-          value: "false"
-        ports:
-        - containerPort: 8080
+        - name: importer
+          image: fireflyiii/data-importer:version-2.3.5
+          env:
+            - name: FIREFLY_III_URL
+              value: http://firefly-app:8080
+            - name: VANITY_URL
+              value: http://192.168.1.100:30090
+            - name: USE_SUDO
+              value: "false"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 25m
+              memory: 128Mi
+            limits:
+              memory: 256Mi

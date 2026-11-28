@@ -1,21 +1,31 @@
+# Headlamp runs in-cluster but every user signs in with their own token, so its
+# ServiceAccount needs no RBAC of its own. Day-to-day access uses the read-only
+# headlamp-viewer account below (built-in "view" role: no Secrets, no writes):
+#   kubectl create token headlamp-viewer -n kube-system --duration=8h
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: headlamp-admin
+  name: headlamp
+  namespace: kube-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: headlamp-viewer
   namespace: kube-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: headlamp-admin
+  name: headlamp-viewer
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: cluster-admin
+  name: view
 subjects:
-- kind: ServiceAccount
-  name: headlamp-admin
-  namespace: kube-system
+  - kind: ServiceAccount
+    name: headlamp-viewer
+    namespace: kube-system
 ---
 apiVersion: v1
 kind: Service
@@ -24,8 +34,8 @@ metadata:
   namespace: kube-system
 spec:
   ports:
-  - port: 80
-    targetPort: 4466
+    - port: 80
+      targetPort: 4466
   selector:
     k8s-app: headlamp
 ---
@@ -44,23 +54,39 @@ spec:
       labels:
         k8s-app: headlamp
     spec:
-      serviceAccountName: headlamp-admin
+      serviceAccountName: headlamp
       containers:
-      - name: headlamp
-        image: ghcr.io/headlamp-k8s/headlamp:latest
-        args:
-        - -in-cluster
-        - -plugins-dir=/headlamp/plugins
-        ports:
-        - containerPort: 4466
-          name: http
-        readinessProbe:
-          httpGet:
-            scheme: HTTP
-            path: /
-            port: 4466
-          initialDelaySeconds: 15
-          timeoutSeconds: 10
+        - name: headlamp
+          image: ghcr.io/headlamp-k8s/headlamp:v0.46.0
+          args:
+            - -in-cluster
+            - -plugins-dir=/headlamp/plugins
+          ports:
+            - containerPort: 4466
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 4466
+            initialDelaySeconds: 10
+            timeoutSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 4466
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
       nodeSelector:
         kubernetes.io/os: linux
 ---
@@ -71,12 +97,12 @@ metadata:
   namespace: kube-system
 spec:
   rules:
-  - http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: headlamp
-            port:
-              number: 80
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: headlamp
+                port:
+                  number: 80
