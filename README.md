@@ -1,191 +1,174 @@
-# Personal Multi-Node HomeLab & Kubernetes Cluster
+# HomeLab Cluster
 
-[![Kubernetes](https://img.shields.io/badge/Kubernetes-K3s%20v1.37-326CE5?logo=kubernetes&logoColor=white)](https://k3s.io/)
-[![GitOps](https://img.shields.io/badge/GitOps-ArgoCD%20v3.6-EF6B48?logo=argo&logoColor=white)](https://argoproj.github.io/cd/)
-[![Mesh VPN](https://img.shields.io/badge/Mesh%20Network-Tailscale%20WireGuard-203340?logo=tailscale&logoColor=white)](https://tailscale.com/)
-[![OS](https://img.shields.io/badge/Server%20OS-Fedora%20Server%2045-51A2DA?logo=fedora&logoColor=white)](https://fedoraproject.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/frr0/HomeLab-cluster/actions/workflows/ci.yml/badge.svg)](https://github.com/frr0/HomeLab-cluster/actions/workflows/ci.yml)
+[![K3s](https://img.shields.io/badge/K3s-v1.37-326CE5?logo=kubernetes&logoColor=white)](https://k3s.io/)
+[![Argo CD](https://img.shields.io/badge/GitOps-Argo%20CD-EF6B48?logo=argo&logoColor=white)](https://argo-cd.readthedocs.io/)
+[![Tailscale](https://img.shields.io/badge/Network-Tailscale-203340?logo=tailscale&logoColor=white)](https://tailscale.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An enterprise-grade, multi-node homelab infrastructure designed around GitOps automation, self-healing containerized workloads, end-to-end encrypted mesh networking, and custom Telegram bots for mobile operations.
+My personal homelab: a single-node K3s cluster on an old laptop, managed with
+Argo CD, reachable only through Tailscale, plus a Raspberry Pi Zero W for DNS
+filtering and a few Telegram bots I wrote to operate everything from my phone.
 
-> [!NOTE] Demonstration & Portfolio Reference
-> This repository represents a fully functional personal infrastructure. All IP addresses, domain names, credentials, and API tokens have been sanitized with RFC-compliant sample addresses (`192.168.1.100`, `100.64.0.10`) and placeholder secrets for public portfolio showcase.
+It is a learning project, not production infrastructure. It runs the
+self-hosted apps I actually use (documents, personal finance, files) and is
+powered off most of the time: I start it when I need it and scale everything
+down from Telegram when I'm done.
 
----
+> IP addresses, hostnames, MAC addresses and Telegram IDs in this repo are
+> placeholders. No real credentials are committed.
 
-## Architecture Overview
+![Architecture diagram](docs/assets/architecture.png)
 
-![HomeLab Architecture Diagram](docs/assets/architecture.png)
+## Hardware
 
-<details>
-<summary><b>View Interactive Mermaid Topology</b></summary>
+| Node | Hardware | OS | Role |
+| :--- | :--- | :--- | :--- |
+| **Server** | Laptop, i5-4200U, 16 GB RAM, 240 GB SSD (lid closed, headless) | Fedora Server 45 | K3s (control plane + worker), Argo CD, all workloads, Tailscale exit node |
+| **Sentinel** | Raspberry Pi Zero W, 512 MB RAM | Raspberry Pi OS Lite | Pi-hole for the tailnet, network sentinel bot (~1 W, always on) |
+| **Workstation** | ThinkPad, Ryzen 5 PRO 5650U | CachyOS | Development, `kubectl`, runs the cluster and Docker bots |
+| **Phone** | Android | | Telegram bots, app access over Tailscale |
 
-```mermaid
-flowchart TD
-    subgraph Mobile["Mobile Endpoint"]
-        Phone["Android Smartphone\n(100.64.0.60)"]
-    end
+## What runs on it
 
-    subgraph OverlayMesh["Tailscale Encrypted Mesh Overlay (WireGuard)"]
-        Workstation["ThinkPad Workstation\n(100.64.0.50)"]
-        Server["Fedora Server Node\n(100.64.0.10 / 192.168.1.100)"]
-        Sentinel["Raspberry Pi Zero W\n(100.64.0.20 / 192.168.1.20)"]
-    end
+| Service | What for | Access |
+| :--- | :--- | :--- |
+| [Paperless-ngx](https://docs.paperless-ngx.com/) + Redis | Scanned documents, OCR, search | NodePort `30082` |
+| [Firefly III](https://www.firefly-iii.org/) + MariaDB + Data Importer | Personal finance | NodePort `30090` / `30091` |
+| [Nextcloud](https://nextcloud.com/) | Files, calendar, contacts | NodePort `30080` |
+| [Homepage](https://gethomepage.dev/) | Start page with links to everything | NodePort `30050` |
+| Prometheus + Grafana + Node Exporter | Host metrics | Grafana on NodePort `30030` |
+| [Headlamp](https://headlamp.dev/) | Kubernetes web UI | Traefik Ingress on `/` |
+| Argo CD | GitOps sync of `k8s-manifests/` | NodePort `30200` (HTTPS) |
+| `firefly-db-backup` CronJob | Daily compressed MariaDB dump, 14-day retention | |
 
-    subgraph ServerWorkloads["Kubernetes K3s (Fedora Server 45)"]
-        Ingress["Traefik v3 Ingress (:80 / :443)"]
-        Headlamp["Headlamp UI (kube-system)"]
-        ArgoCD["ArgoCD GitOps Engine"]
-        Apps["Workloads (homelab NS):\nNextcloud • Paperless-ngx • Firefly III • Grafana"]
-    end
+Full port list: [docs/services.md](docs/services.md).
 
-    subgraph EdgeServices["Edge IoT & Security (RPi0w)"]
-        Pihole["Pi-hole DNS Sinkhole"]
-        NetSentinel["24/7 Network Sentinel Bot"]
-    end
+## How it works
 
-    Phone -->|"WireGuard Tunnel"| OverlayMesh
-    Workstation -->|"kubectl API (:6443)"| Server
-    Server --> Ingress --> Headlamp
-    Ingress --> Apps
-    ArgoCD -->|"Continuous GitOps Sync"| Apps
-    OverlayMesh -->|"Filtered Mesh DNS"| Pihole
+- **GitOps.** `bootstrap/` holds what is applied once by hand (Argo CD,
+  secrets, the `Application`). After that, Argo CD renders
+  [`k8s-manifests/kustomization.yaml`](k8s-manifests/kustomization.yaml) and keeps
+  the cluster in sync with `main`, with `prune` and `selfHeal` on. A change is a
+  commit.
+- **Secrets stay out of Git.** Argo CD never sees them: the template lives in
+  `bootstrap/` and the real Secret is applied by hand. The cluster bot's
+  ServiceAccount token is generated by the cluster.
+- **Network.** No ports are forwarded on the home router. Every device is on a
+  Tailscale tailnet; the Pi-hole on the Pi Zero is the tailnet DNS server, and the
+  server doubles as an exit node for untrusted Wi-Fi.
+- **Operations from the phone.** Three Telegram bots, Python standard library
+  only, each locked to a whitelist of Telegram user IDs:
+  - [`cluster-bot`](bots/cluster-bot): pods, `kubectl top`, logs, rollout
+    restart, and `/power` to scale the whole namespace to 0 or 1. It runs with a
+    [dedicated ServiceAccount](k8s-manifests/cluster-bot-rbac.yaml), not the admin
+    kubeconfig.
+  - [`docker-admin-bot`](bots/docker-admin-bot): the same for the Docker
+    Compose version of the stack.
+  - [`network-sentinel`](bots/network-sentinel): ARP scans from the Pi Zero,
+    alerts on unknown MAC addresses.
+- **Two ways to run the stack.** The same services also exist as a single
+  [`docker/docker-compose.yml`](docker/docker-compose.yml). That's where the setup
+  started, before moving to K3s.
+
+## Design decisions and trade-offs
+
+| Choice | Why | Cost |
+| :--- | :--- | :--- |
+| Single-node K3s | One spare laptop; K3s fits in well under 1 GB of RAM | No HA: if the laptop is off, everything is off (which is usually the plan) |
+| `hostPath` volumes | Data sits in plain directories under `/home/server/homelab-storage`, easy to back up and inspect | Pods are tied to the node; every stateful Deployment uses `strategy: Recreate` so two pods never share a data directory |
+| NodePort per app, Ingress only for Headlamp | Works over Tailscale IPs without DNS or certificates | Plain HTTP inside the tailnet (WireGuard encrypts the transport, but there is no TLS at app level) |
+| Kustomize, no Helm | Few, small, readable manifests; `configMapGenerator` restarts Prometheus/Grafana when their config changes | Upgrades are manual tag bumps (Renovate opens the PRs) |
+| Secrets applied by hand | Public repo, nothing to leak | One manual step on rebuild |
+| Pi Zero W only as sentinel/DNS | ARMv6 cannot run K3s (`Illegal instruction`) | The cluster stays single-node |
+| Bots with no dependencies | `python3` is everywhere, including the Pi Zero; no virtualenv to maintain | More hand-written HTTP code than with a bot framework |
+
+## Security notes
+
+What is in place:
+
+- Nothing is exposed to the Internet; access is Tailscale only.
+- Headlamp has no cluster-admin binding. Users sign in with a token, normally the
+  read-only `headlamp-viewer` account.
+- The cluster bot can only read cluster state and scale, restart or read logs of
+  Deployments in `homelab`.
+- Bots reject anyone outside the user-ID whitelist and never pass Telegram input
+  to a shell. Container names from callback buttons are validated first.
+- Every image is pinned to a version, and every container has resource
+  requests/limits and probes. Where the image allows it, containers also run
+  non-root and drop capabilities.
+
+What is still missing (see the roadmap):
+
+- No TLS or SSO in front of the apps; each app has its own login.
+- Secrets are not encrypted in Git, only kept out of it.
+- No NetworkPolicies: any pod can reach any other pod in the namespace.
+
+## Known limitations and roadmap
+
+- [ ] Sealed Secrets or SOPS + age, so secrets can be committed encrypted and synced by Argo CD
+- [ ] Off-site backups with restic, plus a scheduled restore test (the local dumps already exist)
+- [ ] Traefik `IngressRoute`s with Tailscale certificates instead of one NodePort per app
+- [ ] NetworkPolicies for the `homelab` namespace
+- [ ] Grafana dashboards provisioned from Git (only the datasource is today)
+- [ ] Alerting (Alertmanager to the Telegram bots)
+- [ ] Wake-on-LAN from the Pi Zero, so the server can be started remotely too
+
+## Getting started
+
+Kubernetes (K3s + Argo CD): follow [bootstrap/README.md](bootstrap/README.md).
+
+Docker Compose:
+
+```bash
+cd docker
+cp .env.example .env     # replace every CHANGE_ME
+./manage.sh start
+./manage.sh status
 ```
 
-</details>
-
----
-
-## Physical Hardware Topology
-
-| Node | Hardware Architecture | CPU & Specs | RAM & Storage | Operating System | Primary Responsibilities |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Fedora Server** | x86_64 Headless Host | Intel Core i5-4200U (2C/4T @ 2.6 GHz) | 16 GB DDR3L<br>240 GB SSD (LVM) | Fedora Server 45 | K3s Control Plane, Traefik Ingress, ArgoCD, Headlamp, Tailscale Exit Node, HostPath Storage. |
-| **Workstation** | Lenovo ThinkPad | AMD Ryzen 5 PRO 5650U (6C/12T @ 4.2 GHz) | 16 GB DDR4<br>512 GB NVMe | CachyOS Linux | Primary development, `kubectl` administration, dotfiles repo, AIbot bridge. |
-| **Sentinel IoT** | Raspberry Pi Zero W | ARMv6l Single-Core @ 1.0 GHz | 512 MB LPDDR2<br>32 GB MicroSD | Raspberry Pi OS Lite | 24/7 Network Sentinel (ARP monitor & anti-flapping), Pi-hole DNS sinkhole (< 1W power). |
-| **Mobile Client**| Smartphone | Octa-Core Processor | 12 GB RAM<br>512 GB Storage | Android 14 / 15 | Telegram 4-bot interface, Obsidian Mobile vault (Syncthing P2P), direct webapp access. |
-
----
-
-## Core Infrastructure Pillars
-
-### 1. Kubernetes (K3s) & GitOps Engine (ArgoCD)
-- **K3s Runtime**: Low-overhead CNCF-certified Kubernetes using embedded SQLite Kine and containerd.
-- **ArgoCD GitOps**: Automated reconciliation tracking `k8s-manifests/` on branch `main` with self-healing (`selfHeal: true`).
-- **Headlamp Dashboard**: Web UI exposed on Traefik Ingress root path `/` for cluster health, live pod logs, and browser-embedded terminals.
-- **Service Workloads**:
-  - **Paperless-ngx**: Document processing, OCR, and Redis cache.
-  - **Nextcloud**: Self-hosted file collaboration and storage.
-  - **Firefly III & Importer**: Personal finance management with MariaDB 10.11 backend.
-  - **Homepage**: Custom service launchpad and system metrics widgets.
-  - **Monitoring Stack**: Prometheus TSDB, Grafana dashboards, and Node Exporter DaemonSet.
-
-### 2. Network Mesh & Hardened Security
-- **Tailscale Mesh Overlay**: Zero public inbound ports opened on the gateway router. All inter-node traffic uses authenticated WireGuard tunnels.
-- **Authenticated Exit Node**: Fedora Server routes remote mobile traffic securely through home fiber when connected to untrusted public Wi-Fi.
-- **Centralized DNS Filtering**: Raspberry Pi Zero W operates Pi-hole as upstream DNS for all mesh clients with Cloudflare fallback (`1.1.1.1`).
-- **Peer-to-Peer Data Sync**: Continuous, bidirectional vault synchronization via Syncthing (inotify watchers, systemd lingering).
-- **High-Speed Transfers**: Headless LocalSend daemon (`localgo.service`) on port 53317 for fast LAN file exchange.
-
-### 3. The 4 Telegram Bots Ecosystem (Mobile DevOps)
-- **Bot 1 (AIbot)**: Local workstation LLM bridge with Model Context Protocol (MCP) tool integration.
-- **Bot 2 (Docker Admin-Bot)**: Inline interactive buttons to inspect, start, stop, and stream logs for local containers.
-- **Bot 3 (Network Sentinel)**: 24/7 ARP scanner on Raspberry Pi Zero W with anti-flapping grace period (10 cycles) to prevent false alerts during smartphone Wi-Fi sleep.
-- **Bot 4 (K3s Cluster Admin-Bot)**: Remote cluster management bot (`/power` scale to 0/1, `/pods` status, `/top` CPU/RAM metrics, `/logs`, `/restart`).
-
----
-
-## Repository Directory Structure
+## Repository layout
 
 ```text
-.
-├── k8s-manifests/               # Declarative Kubernetes (K3s) manifests for ArgoCD
-│   ├── 00-namespaces.yaml       # Namespace definitions (homelab, argocd)
-│   ├── 01-secrets.example.yaml  # Secret templates and keys
-│   ├── headlamp.yaml            # Web UI deployment, RBAC & Ingress
-│   ├── homepage.yaml            # Service dashboard deployment & NodePort
-│   ├── nextcloud.yaml           # Collaboration suite deployment & hostPath
-│   ├── paperless.yaml           # Document archive, Redis & hostPath
-│   ├── firefly.yaml             # Finance app, MariaDB 10.11 & Importer
-│   ├── monitoring.yaml          # Prometheus, Grafana & Node-Exporter DaemonSet
-│   └── argocd-application.yaml  # ArgoCD application continuous delivery CRD
-├── docker/                      # Standalone Docker Compose alternative stack
-│   ├── docker-compose.yml       # Unified compose service definition
-│   ├── manage.sh                # CLI service control script
-│   ├── .env.example             # Environment variable template
-│   ├── homepage/config/         # Dashboard layout, services and settings
-│   └── monitoring/prometheus/   # Prometheus scrape configurations
-├── bots/                        # Mobile DevOps Telegram Bots Suite
-│   ├── cluster-bot/             # K3s cluster manager (@YourClusterBot)
-│   ├── network-sentinel/        # Raspberry Pi Zero W ARP watchdog
-│   └── docker-admin-bot/        # Workstation container control bot
-├── dotfiles/                    # Workstation environment and shell overview
-├── docs/                        # In-depth technical documentation
-│   ├── architecture.md          # Full hardware and topology specifications
-│   ├── kubernetes-gitops.md     # K3s, Headlamp, Traefik and Docker vs Kubectl cheatsheet
-│   ├── network-and-security.md  # Tailscale mesh, Exit Node, Pi-hole and Syncthing
-│   ├── services.md              # Port allocation matrix and storage persistence
-│   ├── telegram-bots.md         # 4-Bot architecture and operational workflows
-│   └── operations-runbook.md    # Maintenance runbook, backups and incident response
-└── LICENSE                      # MIT Open Source License
+bootstrap/        one-time setup: K3s/Argo CD install, secret template, Argo CD Application
+k8s-manifests/    everything Argo CD syncs (kustomization.yaml + one file per app)
+docker/           Docker Compose version of the same stack
+bots/             Telegram bots (cluster, Docker, network sentinel)
+docs/             architecture, networking, services, runbook
+dotfiles/         notes on the workstation environment
 ```
 
----
+## Things I learned along the way
 
-## Quick Start (Demonstration Deployment)
+- Phones drop off Wi-Fi when the screen is locked, so an ARP-based presence
+  check flaps constantly. The sentinel now waits 10 missed scans before
+  declaring a device gone.
+- With a `RollingUpdate` strategy and `hostPath`, Kubernetes briefly runs two
+  MariaDB (or Prometheus) processes on the same data directory. `Recreate` is
+  the right default for single-replica stateful apps on one node.
+- If Argo CD syncs a "template" Secret, self-heal keeps overwriting the real one.
+  Anything that must not be reconciled has to live outside the synced path.
+- On Fedora, K3s networking became reliable only after switching to
+  `iptables-legacy`.
 
-### Mode A: Deploying with Kubernetes (K3s) & ArgoCD
-1. Apply the cluster namespaces and secret template:
-   ```bash
-   kubectl apply -f k8s-manifests/00-namespaces.yaml
-   kubectl apply -f k8s-manifests/01-secrets.example.yaml
-   ```
-2. Apply the declarative workload manifests:
-   ```bash
-   kubectl apply -f k8s-manifests/
-   ```
-3. Verify workload health:
-   ```bash
-   kubectl get pods -n homelab
-   kubectl get ingress -A
-   ```
+## Documentation
 
-### Mode B: Standalone Docker Compose
-1. Navigate to the `docker/` directory:
-   ```bash
-   cd docker
-   cp .env.example .env
-   ```
-2. Launch services using the management CLI:
-   ```bash
-   ./manage.sh start
-   ./manage.sh status
-   ```
+- [Architecture and hardware](docs/architecture.md)
+- [Kubernetes and GitOps](docs/kubernetes-gitops.md)
+- [Network and security](docs/network-and-security.md)
+- [Services and ports](docs/services.md)
+- [Telegram bots](docs/telegram-bots.md)
+- [Operations runbook](docs/operations-runbook.md)
 
----
+<!--
+Screenshots to add in docs/assets/screenshots/ (they say more than any diagram):
+  - Grafana node dashboard
+  - Headlamp workloads view
+  - Argo CD application tree (Synced / Healthy)
+  - GIF of the cluster bot /power menu on the phone
+  - A photo of the hardware
+-->
 
-## Master Port Allocation Matrix
+## License
 
-| Service | Protocol | Scope | Port | Access Endpoint |
-| :--- | :--- | :--- | :--- | :--- |
-| **Headlamp Dashboard** | HTTP | Ingress (Traefik) | 80 | `http://192.168.1.100/` |
-| **ArgoCD Web Console** | HTTP | NodePort | 30200 | `http://192.168.1.100:30200/` |
-| **Homepage Portal** | HTTP | NodePort | 30050 | `http://192.168.1.100:30050/` |
-| **Nextcloud Suite** | HTTP | NodePort | 30080 | `http://192.168.1.100:30080/` |
-| **Paperless-ngx** | HTTP | NodePort | 30082 | `http://192.168.1.100:30082/` |
-| **Firefly III** | HTTP | NodePort | 30090 | `http://192.168.1.100:30090/` |
-| **Firefly Importer** | HTTP | NodePort | 30091 | `http://192.168.1.100:30091/` |
-| **Grafana Telemetry** | HTTP | NodePort | 30030 | `http://192.168.1.100:30030/` |
-| **Pi-hole Admin (RPi)**| HTTP | Direct Port | 80 | `http://192.168.1.20/admin/` |
-| **Cockpit Host Admin** | HTTPS | Host Port | 9090 | `https://192.168.1.100:9090/` |
-
----
-
-## Documentation Index
-
-- [Detailed Architecture & Hardware](docs/architecture.md)
-- [Kubernetes, Headlamp & GitOps](docs/kubernetes-gitops.md)
-- [Network Mesh & Security Hardening](docs/network-and-security.md)
-- [Service Inventory & Volume Mounts](docs/services.md)
-- [4-Bot Mobile DevOps Suite](docs/telegram-bots.md)
-- [Maintenance & Incident Runbook](docs/operations-runbook.md)
+[MIT](LICENSE)

@@ -6,12 +6,19 @@ cd "${SCRIPT_DIR}"
 
 if [[ ! -f .env ]]; then
   if [[ -f .env.example ]]; then
-    echo "⚠️  No .env file found. Creating from .env.example..."
+    echo "⚠️  No .env file found. Creating one from .env.example..."
     cp .env.example .env
+    chmod 600 .env
   else
     echo "❌ Error: Neither .env nor .env.example found."
     exit 1
   fi
+fi
+
+# Refuse to start services with placeholder secrets.
+if [[ "${1:-status}" =~ ^(start|up|restart)$ ]] && grep -q 'CHANGE_ME' .env; then
+  echo "❌ .env still contains CHANGE_ME placeholders. Fill in real values first."
+  exit 1
 fi
 
 cmd="${1:-status}"

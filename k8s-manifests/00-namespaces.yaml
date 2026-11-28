@@ -1,9 +1,7 @@
+# The argocd namespace is created during bootstrap (see bootstrap/README.md),
+# not here: if Argo CD managed its own namespace, deleting the Application
+# (which carries the resources finalizer) would delete Argo CD itself.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: homelab
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: argocd

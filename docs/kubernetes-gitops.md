@@ -1,101 +1,92 @@
-# Kubernetes Cluster & GitOps Architecture
+# Kubernetes and GitOps
 
-## 1. K3s Lightweight Cluster Specifications
+## K3s
 
-The server executes a CNCF-certified lightweight Kubernetes distribution (**K3s v1.37.2+k3s1**) configured with `containerd 2.3.7`:
+- Single node, K3s v1.37 with the default embedded SQLite datastore, Traefik and
+  the local metrics-server.
+- The TLS certificate includes the Tailscale IP as a SAN
+  (`--tls-san 100.64.0.10`), so `kubectl` works from anywhere on the tailnet.
+- Fedora uses the nftables backend of iptables by default. I had unreliable
+  flannel rules with it and switched K3s to `iptables-legacy` through
+  `alternatives`.
+- Pod CIDR `10.42.0.0/16`, service CIDR `10.43.0.0/16`, NodePort range
+  `30000-32767` open in firewalld.
 
-- **Low-Overhead Control Plane**: Employs an embedded Kine translation layer backed by SQLite instead of an external etcd cluster, cutting baseline memory consumption to under 500 MB.
-- **TLS Subject Alternative Names (SANs)**: Cluster TLS certificates are issued with SAN entries for both LAN (`192.168.1.100`) and Tailscale mesh IP (`100.64.0.10`), eliminating hostname mismatch warnings during remote `kubectl` access.
-- **Fedora 45 iptables Compatibility**: Fedora 45 defaults to `nftables v1.8.13`, which exhibits commit latency with K3s flannel CNI rules. K3s is linked against `iptables-legacy` via system alternatives, guaranteeing reliable pod networking.
-- **Network CIDRs**:
-  - Pod Subnet: `10.42.0.0/16` (CNI bridge `cni0` and Flannel overlay `flannel.1`)
-  - Service Subnet: `10.43.0.0/16`
-  - NodePort Range: `30000-32767` permanently permitted through host firewall rules.
+## Repository flow
 
-```mermaid
-flowchart LR
-    subgraph Clients["Client Access"]
-        ClientLAN["LAN Browser\n(192.168.1.x)"]
-        ClientTS["Tailscale Browser\n(100.64.0.x)"]
-        ClientCLI["ThinkPad kubectl CLI\n(~/.kube/config)"]
-    end
-
-    subgraph ClusterFront["K3s Networking & Routing"]
-        K8sAPI["K3s API Server (:6443)"]
-        TraefikIngress["Traefik v3 Ingress (:80 / :443)"]
-        NodePortRouter["Klipper NodePort Router (:30000-32767)"]
-    end
-
-    subgraph SystemNS["Namespace: kube-system"]
-        HeadlampPod["Headlamp UI Pod (:4466)\n(Visual Cluster Management)"]
-        CoreDNSPod["CoreDNS Internal Resolver"]
-        MetricsPod["Metrics-Server"]
-    end
-
-    subgraph HomelabNS["Namespace: homelab"]
-        NextcloudPod["Nextcloud (:80)\n[NodePort 30080]"]
-        PaperlessPod["Paperless (:8000)\n[NodePort 30082]"]
-        FireflyPod["Firefly III (:8080)\n[NodePort 30090]"]
-        HomepagePod["Homepage (:3000)\n[NodePort 30050]"]
-        GrafanaPod["Grafana (:3000)\n[NodePort 30030]"]
-    end
-
-    ClientCLI -->|"Remote TLS API"| K8sAPI
-    ClientLAN -->|"HTTP :80 (Root Path /)"| TraefikIngress
-    ClientTS -->|"HTTP :80 (Root Path /)"| TraefikIngress
-    TraefikIngress --> HeadlampPod
-
-    ClientLAN -->|"Port 30080"| NodePortRouter --> NextcloudPod
-    ClientLAN -->|"Port 30082"| NodePortRouter --> PaperlessPod
-    ClientLAN -->|"Port 30090"| NodePortRouter --> FireflyPod
-    ClientLAN -->|"Port 30050"| NodePortRouter --> HomepagePod
-    ClientLAN -->|"Port 30030"| NodePortRouter --> GrafanaPod
+```text
+bootstrap/                 applied once by hand
+  argocd-application.yaml  points Argo CD at k8s-manifests/ on main
+  secrets.example.yaml     template for the homelab-secrets Secret
+k8s-manifests/             synced by Argo CD
+  kustomization.yaml       the list of what is synced + generated ConfigMaps
+  config/                  prometheus.yml, Grafana datasource
+  *.yaml                   one file per app
 ```
 
----
+Argo CD renders `kustomization.yaml`, so a file in `k8s-manifests/` that isn't
+listed there is not deployed. The secret template and the `Application` itself
+are kept out of the synced path on purpose:
 
-## 2. Cluster Dashboard: Headlamp Web Console
+- If Argo CD synced the secret template, `selfHeal` would keep overwriting the
+  real Secret with placeholder values.
+- If Argo CD managed the `argocd` namespace, deleting the `Application` (which
+  has the resources finalizer) would delete Argo CD along with it.
 
-Rather than relying strictly on command-line terminal tools (such as `k9s`), the cluster integrates **Headlamp** (`ghcr.io/headlamp-k8s/headlamp`):
+Change workflow:
 
-- **Zero Dedicated Port Overhead**: Bound to the native Traefik Ingress controller on root path `/` (port 80 HTTP / 443 HTTPS).
-- **Negligible Footprint**: Operates with ~13 MB RAM and < 2 millicores of CPU.
-- **Integrated Capabilities**:
-  - Real-time CPU, Memory, and Disk I/O telemetry charts for nodes and pods.
-  - Live log streaming with regex filtering.
-  - One-click interactive container shells (`bash`/`sh`) embedded directly inside the browser.
-  - Workload lifecycle actions (pod rolling restarts, scaling, eviction inspection).
-- **Authentication**: Authenticates using a 256-bit cryptographic Bearer Token linked to the cluster administrator ServiceAccount `headlamp-admin`.
+1. Edit a manifest, run `kubectl kustomize k8s-manifests` locally if in doubt.
+2. Push to a branch. CI renders the kustomization and validates it with
+   kubeconform, then lints YAML, Python and shell.
+3. Merge to `main`. Argo CD syncs within its polling interval (about 3 minutes),
+   or right away with "Refresh" in the UI.
 
----
+Image versions are pinned in the manifests. Renovate opens a PR when a new
+version is out, so upgrades go through the same review and CI.
 
-## 3. GitOps Continuous Delivery: ArgoCD
+## Headlamp
 
-All workload configurations in `k8s-manifests/` are governed by **ArgoCD v3.6.1**, serving as the single declarative source of truth:
+Headlamp runs in `kube-system` behind the default Traefik Ingress on `/`. Its
+own ServiceAccount has no RBAC, because Headlamp asks each user for a token.
+For everyday browsing I use the read-only `headlamp-viewer` account (built-in
+`view` ClusterRole, which cannot read Secrets):
 
-- **Namespace**: `argocd`
-- **Dashboard URL**: `http://192.168.1.100:30200` (LAN) / `http://100.64.0.10:30200` (Tailscale)
-- **Tracked Repository**: `https://github.com/your-username/HomeLab-cluster.git`
-- **Reconciliation Engine**: Automated reconciliation with `selfHeal: true`. If a pod or deployment is modified manually or undergoes configuration drift, ArgoCD automatically reconciles the runtime state back to the Git declaration within seconds.
-- **Developer Workflow**:
-  1. Edit manifests in `k8s-manifests/` on the local workstation.
-  2. Execute `git commit` and `git push origin main`.
-  3. ArgoCD triggers automated validation, detects the delta, and deploys the update with zero human server intervention.
+```bash
+kubectl create token headlamp-viewer -n kube-system --duration=8h
+```
 
----
+For write actions I paste an admin token for that session only.
 
-## 4. Operational Cheatsheet: Docker Compose vs. Kubectl
+## Argo CD
 
-| Action / Operation | Traditional Docker Compose | Kubernetes (K3s) with Kubectl |
+Installed from the upstream manifests in the `argocd` namespace, with the
+`argocd-server` Service switched to NodePort `30200` (see
+[bootstrap/README.md](../bootstrap/README.md)). UI at `https://192.168.1.100:30200`.
+
+## Workload conventions
+
+Every Deployment in `k8s-manifests/` follows the same rules:
+
+- Image pinned to an exact version, never `latest`.
+- Memory requests and limits, plus CPU requests. There are no CPU limits, to
+  avoid throttling on a 2-core machine where requests already shape scheduling.
+- Readiness and liveness probes. Apps that check the `Host` header (Django,
+  Homepage) get TCP probes. Slow first starts (Nextcloud, Paperless migrations)
+  get a `startupProbe` with a 10-minute budget.
+- `strategy: Recreate` for anything with a `hostPath` volume.
+- `automountServiceAccountToken: false` unless the pod talks to the API.
+- Non-root and `drop: [ALL]` capabilities where the image supports it
+  (Prometheus, Grafana, Node Exporter, Headlamp).
+
+## Cheatsheet: Docker Compose vs kubectl
+
+| Task | Docker Compose | kubectl |
 | :--- | :--- | :--- |
-| **List active workloads** | `docker compose ps` | `kubectl get pods -n homelab` |
-| **Inspect all cluster workloads** | `docker ps -a` | `kubectl get pods -A` |
-| **Stream real-time logs** | `docker compose logs -f <service>` | `kubectl logs -n homelab -l app=<service> -f` |
-| **Inspect last 50 log lines** | `docker compose logs --tail=50 <service>` | `kubectl logs -n homelab -l app=<service> --tail=50` |
-| **Rolling restart of a workload** | `docker compose restart <service>` | `kubectl rollout restart deployment/<service> -n homelab` |
-| **Scale down workload to zero** | `docker compose stop <service>` | `kubectl scale deployment/<service> -n homelab --replicas=0` |
-| **Scale up workload to one replica** | `docker compose up -d <service>` | `kubectl scale deployment/<service> -n homelab --replicas=1` |
-| **Open container interactive shell** | `docker exec -it <container> bash` | `kubectl exec -n homelab -it deploy/<service> -- bash` |
-| **Inspect live memory and CPU usage** | `docker stats` | `kubectl top pods -n homelab` |
-| **Inspect host resource usage** | `htop` via SSH | `kubectl top nodes` |
-| **Investigate container failure events**| `docker inspect <container>` | `kubectl describe pod <pod-name> -n homelab` |
+| List workloads | `docker compose ps` | `kubectl get pods -n homelab` |
+| Follow logs | `docker compose logs -f <svc>` | `kubectl logs -n homelab deploy/<svc> -f` |
+| Restart | `docker compose restart <svc>` | `kubectl rollout restart deploy/<svc> -n homelab` |
+| Stop | `docker compose stop <svc>` | `kubectl scale deploy/<svc> -n homelab --replicas=0` |
+| Start | `docker compose up -d <svc>` | `kubectl scale deploy/<svc> -n homelab --replicas=1` |
+| Shell | `docker exec -it <ctr> sh` | `kubectl exec -n homelab -it deploy/<svc> -- sh` |
+| Resource usage | `docker stats` | `kubectl top pods -n homelab` |
+| Why did it fail? | `docker inspect <ctr>` | `kubectl describe pod -n homelab -l app=<svc>` |

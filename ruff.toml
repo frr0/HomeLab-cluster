@@ -1,0 +1,15 @@
+target-version = "py311"
+line-length = 120
+
+[lint]
+# pyflakes, pycodestyle, bugbear, bandit (security), pyupgrade
+select = ["F", "E", "W", "B", "S", "UP"]
+ignore = [
+  "E501",   # long Telegram message strings are fine
+  "S603",   # subprocess with argument lists (no shell) is the intended pattern
+  "S607",   # docker / kubectl / arp-scan are resolved from PATH on purpose
+  "S108",   # single-instance lock file in /tmp
+  "S310",   # urlopen only targets api.telegram.org and local health checks
+  "S110",   # best-effort parsing loops
+  "S112",
+]

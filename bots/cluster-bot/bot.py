@@ -14,12 +14,8 @@ import subprocess
 import html
 import logging
 import fcntl
-from typing import Dict, Any, List, Optional
 
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    level=logging.INFO
-)
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s", level=logging.INFO)
 logger = logging.getLogger("cluster-bot")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +26,7 @@ def load_config() -> dict:
     if not os.path.exists(CONFIG_PATH):
         logger.error(f"Config file not found at {CONFIG_PATH}")
         sys.exit(1)
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -60,10 +56,8 @@ APP_GROUPS = {
     "firefly": {"label": "Firefly III", "deps": ["firefly-app", "firefly-importer"]},
     "homepage": {"label": "Homepage", "deps": ["homepage"]},
     "grafana": {"label": "Grafana", "deps": ["grafana"]},
-    "garmin": {"label": "Garmin Fetcher", "deps": ["garmin-fetch-data"]},
     "mariadb": {"label": "MariaDB (Firefly)", "deps": ["firefly-db"]},
     "redis": {"label": "Redis (Paperless)", "deps": ["paperless-redis"]},
-    "influxdb": {"label": "InfluxDB (Garmin)", "deps": ["influxdb"]},
     "prometheus": {"label": "Prometheus", "deps": ["prometheus"]},
 }
 
@@ -72,7 +66,8 @@ APP_GROUPS = {
 # Telegram API Helpers (Pure Standard Library)
 # ==============================================================================
 
-def api_call(method: str, data: Optional[dict] = None) -> Optional[dict]:
+
+def api_call(method: str, data: dict | None = None) -> dict | None:
     token = CONFIG.get("bot_token", "").strip()
     if not token or "YOUR_TELEGRAM_BOT_TOKEN" in token:
         logger.warning("Bot token not configured in config.json")
@@ -101,18 +96,21 @@ def api_call(method: str, data: Optional[dict] = None) -> Optional[dict]:
         return None
 
 
-def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = None) -> Optional[dict]:
+def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> dict | None:
     if len(text) > 4000:
-        chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)]
+        chunks = [text[i : i + 3900] for i in range(0, len(text), 3900)]
         for idx, chunk in enumerate(chunks):
             markup = reply_markup if idx == len(chunks) - 1 else None
-            api_call("sendMessage", {
-                "chat_id": chat_id,
-                "text": chunk,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-                "reply_markup": markup
-            })
+            api_call(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": chunk,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": markup,
+                },
+            )
         return None
 
     payload = {
@@ -126,7 +124,7 @@ def send_message(chat_id: int, text: str, reply_markup: Optional[dict] = None) -
     return api_call("sendMessage", payload)
 
 
-def edit_message(chat_id: int, message_id: int, text: str, reply_markup: Optional[dict] = None) -> Optional[dict]:
+def edit_message(chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> dict | None:
     payload = {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -139,7 +137,7 @@ def edit_message(chat_id: int, message_id: int, text: str, reply_markup: Optiona
     return api_call("editMessageText", payload)
 
 
-def answer_callback_query(callback_query_id: str, text: Optional[str] = None):
+def answer_callback_query(callback_query_id: str, text: str | None = None):
     payload = {"callback_query_id": callback_query_id}
     if text:
         payload["text"] = text
@@ -150,16 +148,11 @@ def answer_callback_query(callback_query_id: str, text: Optional[str] = None):
 # Kubernetes / kubectl Command Runners
 # ==============================================================================
 
-def run_kubectl(args: List[str], timeout: int = 15) -> tuple[int, str]:
+
+def run_kubectl(args: list[str], timeout: int = 15) -> tuple[int, str]:
     cmd = ["kubectl"] + args
     try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=timeout
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         output = proc.stdout if proc.returncode == 0 else proc.stderr
         return proc.returncode, output.strip()
     except subprocess.TimeoutExpired:
@@ -170,10 +163,7 @@ def run_kubectl(args: List[str], timeout: int = 15) -> tuple[int, str]:
 
 def check_http_status(url: str, timeout: float = 3.0) -> tuple[int, str]:
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "K8sClusterBot/1.0"}
-        )
+        req = urllib.request.Request(url, headers={"User-Agent": "K8sClusterBot/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, "OK"
     except urllib.error.HTTPError as e:
@@ -182,9 +172,18 @@ def check_http_status(url: str, timeout: float = 3.0) -> tuple[int, str]:
         return 0, str(e)
 
 
-def get_homelab_deployment_replicas() -> Dict[str, int]:
+def get_homelab_deployment_replicas() -> dict[str, int]:
     """Return dictionary of deployment_name -> replicas in homelab."""
-    ret, out = run_kubectl(["get", "deployments", "-n", DEFAULT_NAMESPACE, "-o", "jsonpath={range .items[*]}{.metadata.name}{\":\"}{.spec.replicas}{\"\\n\"}{end}"])
+    ret, out = run_kubectl(
+        [
+            "get",
+            "deployments",
+            "-n",
+            DEFAULT_NAMESPACE,
+            "-o",
+            'jsonpath={range .items[*]}{.metadata.name}{":"}{.spec.replicas}{"\\n"}{end}',
+        ]
+    )
     res = {}
     if ret == 0 and out.strip():
         for line in out.strip().split("\n"):
@@ -201,25 +200,26 @@ def get_homelab_deployment_replicas() -> Dict[str, int]:
 # Core Views & Features
 # ==============================================================================
 
+
 def get_main_menu_markup() -> dict:
     return {
         "inline_keyboard": [
             [
                 {"text": "📊 Stato Pod", "callback_data": "menu_pods"},
-                {"text": "⚡ CPU / RAM", "callback_data": "menu_top"}
+                {"text": "⚡ CPU / RAM", "callback_data": "menu_top"},
             ],
             [
                 {"text": "🔌 Accendi / Spegni", "callback_data": "menu_power"},
-                {"text": "🌐 Web App & Link", "callback_data": "menu_apps"}
+                {"text": "🌐 Web App & Link", "callback_data": "menu_apps"},
             ],
             [
                 {"text": "🔄 Riavvia App", "callback_data": "menu_restart"},
-                {"text": "📜 Log Recenti", "callback_data": "menu_logs"}
+                {"text": "📜 Log Recenti", "callback_data": "menu_logs"},
             ],
             [
                 {"text": "⚠️ Eventi Cluster", "callback_data": "menu_events"},
-                {"text": "💻 Nodo & Info", "callback_data": "menu_nodes"}
-            ]
+                {"text": "💻 Nodo & Info", "callback_data": "menu_nodes"},
+            ],
         ]
     }
 
@@ -227,7 +227,7 @@ def get_main_menu_markup() -> dict:
 def view_power_menu() -> tuple[str, dict]:
     """Interactive Power Management (Turn ON/OFF all or individual apps)."""
     current_reps = get_homelab_deployment_replicas()
-    
+
     total_running = sum(1 for r in current_reps.values() if r > 0)
     total_deps = len(current_reps)
 
@@ -236,13 +236,13 @@ def view_power_menu() -> tuple[str, dict]:
         f"Stato complessivo: <b>{total_running}/{total_deps}</b> deployment attivi.\n",
         "• <b>Spegni Tutto</b>: Imposta 0 repliche per tutte le app.",
         "• <b>Accendi Tutto</b>: Riporta a 1 replica tutte le app.",
-        "• Clicca sui singoli pulsanti per accendere (⚪) o spegnere (🟢).\n"
+        "• Clicca sui singoli pulsanti per accendere (⚪) o spegnere (🟢).\n",
     ]
 
     buttons = [
         [
             {"text": "▶️ ACCENDI TUTTO", "callback_data": "power:all:on"},
-            {"text": "🛑 SPEGNI TUTTO", "callback_data": "power:all:off"}
+            {"text": "🛑 SPEGNI TUTTO", "callback_data": "power:all:off"},
         ]
     ]
 
@@ -250,7 +250,7 @@ def view_power_menu() -> tuple[str, dict]:
     for key, data in APP_GROUPS.items():
         label = data["label"]
         deps = data["deps"]
-        
+
         # Determine status: active if all deps in the group have replicas > 0
         is_active = any(current_reps.get(d, 0) > 0 for d in deps)
         icon = "🟢" if is_active else "⚪"
@@ -265,30 +265,35 @@ def view_power_menu() -> tuple[str, dict]:
     if row:
         buttons.append(row)
 
-    buttons.append([
-        {"text": "🔄 Aggiorna Stato", "callback_data": "menu_power"},
-        {"text": "⬅️ Menu Principale", "callback_data": "menu_main"}
-    ])
+    buttons.append(
+        [
+            {"text": "🔄 Aggiorna Stato", "callback_data": "menu_power"},
+            {"text": "⬅️ Menu Principale", "callback_data": "menu_main"},
+        ]
+    )
 
     return "\n".join(lines), {"inline_keyboard": buttons}
 
 
-def handle_power_action(action: str, target: str, target_state: Optional[str] = None) -> str:
+def handle_power_action(action: str, target: str, target_state: str | None = None) -> str:
     """Execute scale actions for all or single apps."""
     if action == "all":
         if target == "off":
             ret, out = run_kubectl(["scale", "deployment", "--all", "-n", DEFAULT_NAMESPACE, "--replicas=0"])
-            return "🛑 <b>Tutti i servizi dell'Homelab sono stati spenti (0 repliche).</b>" if ret == 0 else f"❌ Errore: {out}"
+            return (
+                "🛑 <b>Tutti i servizi dell'Homelab sono stati spenti (0 repliche).</b>"
+                if ret == 0
+                else f"❌ Errore: {out}"
+            )
         elif target == "on":
-            # Turn on all deployments (excluding garmin-fetch-data if user wants to keep it separate, or including all)
-            core_deps = [
-                "firefly-db", "firefly-app", "firefly-importer",
-                "paperless-redis", "paperless-web",
-                "nextcloud", "homepage", "grafana",
-                "influxdb", "prometheus"
-            ]
-            ret, out = run_kubectl(["scale", "deployment"] + core_deps + ["-n", DEFAULT_NAMESPACE, "--replicas=1"])
-            return "🟢 <b>Tutte le web app e i database sono stati accesi (1 replica)!</b>" if ret == 0 else f"❌ Errore: {out}"
+            # Scale up every deployment in the namespace: a hard-coded list breaks
+            # as soon as one entry no longer exists (kubectl scale fails on the whole call).
+            ret, out = run_kubectl(["scale", "deployment", "--all", "-n", DEFAULT_NAMESPACE, "--replicas=1"])
+            return (
+                "🟢 <b>Tutte le web app e i database sono stati accesi (1 replica)!</b>"
+                if ret == 0
+                else f"❌ Errore: {out}"
+            )
 
     elif action == "toggle":
         group = APP_GROUPS.get(target)
@@ -304,7 +309,7 @@ def handle_power_action(action: str, target: str, target_state: Optional[str] = 
     return "Azione sconosciuta."
 
 
-def view_pods(namespace: Optional[str] = None) -> tuple[str, dict]:
+def view_pods(namespace: str | None = None) -> tuple[str, dict]:
     ns = namespace or DEFAULT_NAMESPACE
     ret, out = run_kubectl(["get", "pods", "-n", ns, "-o", "json"])
     if ret != 0:
@@ -324,7 +329,7 @@ def view_pods(namespace: Optional[str] = None) -> tuple[str, dict]:
         pname = pod["metadata"]["name"]
         phase = pod.get("status", {}).get("phase", "Unknown")
         cstatuses = pod.get("status", {}).get("containerStatuses", [])
-        
+
         restarts = sum(cs.get("restartCount", 0) for cs in cstatuses)
         ready_count = sum(1 for cs in cstatuses if cs.get("ready", False))
         total_count = len(cstatuses)
@@ -333,22 +338,30 @@ def view_pods(namespace: Optional[str] = None) -> tuple[str, dict]:
             icon = "🟢"
         elif phase in ["Pending", "ContainerCreating"]:
             icon = "🟡"
-        elif any(cs.get("state", {}).get("waiting", {}).get("reason") in ["CrashLoopBackOff", "ImagePullBackOff", "Error"] for cs in cstatuses):
+        elif any(
+            cs.get("state", {}).get("waiting", {}).get("reason") in ["CrashLoopBackOff", "ImagePullBackOff", "Error"]
+            for cs in cstatuses
+        ):
             icon = "🔴"
         else:
             icon = "⚪"
 
         restart_str = f" 🔄 {restarts}" if restarts > 0 else ""
-        lines.append(f"{icon} <b>{html.escape(pname)}</b>\n   Stato: {phase} ({ready_count}/{total_count}){restart_str}")
+        lines.append(
+            f"{icon} <b>{html.escape(pname)}</b>\n   Stato: {phase} ({ready_count}/{total_count}){restart_str}"
+        )
 
     markup = {
         "inline_keyboard": [
             [
                 {"text": "🏠 Homelab", "callback_data": "pods_ns:homelab"},
                 {"text": "⚙️ Kube-System", "callback_data": "pods_ns:kube-system"},
-                {"text": "🐙 ArgoCD", "callback_data": "pods_ns:argocd"}
+                {"text": "🐙 ArgoCD", "callback_data": "pods_ns:argocd"},
             ],
-            [{"text": "🔄 Aggiorna", "callback_data": f"pods_ns:{ns}"}, {"text": "⬅️ Menu", "callback_data": "menu_main"}]
+            [
+                {"text": "🔄 Aggiorna", "callback_data": f"pods_ns:{ns}"},
+                {"text": "⬅️ Menu", "callback_data": "menu_main"},
+            ],
         ]
     }
     return "\n".join(lines), markup
@@ -356,7 +369,7 @@ def view_pods(namespace: Optional[str] = None) -> tuple[str, dict]:
 
 def view_top() -> tuple[str, dict]:
     lines = ["⚡ <b>Utilizzo Risorse Cluster</b>\n"]
-    
+
     ret_node, out_node = run_kubectl(["top", "nodes"])
     if ret_node == 0:
         lines.append("💻 <b>Nodo Master (Fedora Server):</b>")
@@ -383,17 +396,17 @@ def view_apps() -> tuple[str, dict]:
     lines = [
         "🌐 <b>Stato e Collegamenti Web App</b>\n",
         f"📍 <b>LAN:</b> <code>{SERVER_LAN_IP}</code>",
-        f"🔒 <b>Tailscale:</b> <code>{SERVER_TAILSCALE_IP}</code>\n"
+        f"🔒 <b>Tailscale:</b> <code>{SERVER_TAILSCALE_IP}</code>\n",
     ]
 
     for app in KNOWN_WEBAPPS:
         name = app["name"]
         port = app["port"]
         path = app["path"]
-        
+
         url_lan = f"http://{SERVER_LAN_IP}:{port}{path}" if port != 80 else f"http://{SERVER_LAN_IP}{path}"
         url_ts = f"http://{SERVER_TAILSCALE_IP}:{port}{path}" if port != 80 else f"http://{SERVER_TAILSCALE_IP}{path}"
-        
+
         code, msg = check_http_status(url_lan, timeout=1.5)
         if code in [200, 302, 301, 401]:
             status_icon = "🟢"
@@ -407,7 +420,7 @@ def view_apps() -> tuple[str, dict]:
 
         lines.append(
             f"{status_icon} <b>{name}</b> ({status_desc})\n"
-            f"   • <a href=\"{url_lan}\">LAN ({port})</a> | <a href=\"{url_ts}\">Tailscale</a>"
+            f'   • <a href="{url_lan}">LAN ({port})</a> | <a href="{url_ts}">Tailscale</a>'
         )
 
     markup = {
@@ -425,8 +438,12 @@ def view_deployments_list(action: str) -> tuple[str, dict]:
 
     deps = sorted(out.strip().split())
     buttons = []
-    
-    title = "🔄 <b>Seleziona l'app da riavviare</b> (Rollout Restart):" if action == "restart" else "📜 <b>Seleziona l'app di cui visualizzare i log:</b>"
+
+    title = (
+        "🔄 <b>Seleziona l'app da riavviare</b> (Rollout Restart):"
+        if action == "restart"
+        else "📜 <b>Seleziona l'app di cui visualizzare i log:</b>"
+    )
 
     row = []
     for d in deps:
@@ -447,11 +464,11 @@ def view_events() -> tuple[str, dict]:
     if ret != 0:
         return f"❌ Errore lettura eventi: {out}", get_main_menu_markup()
 
-    raw_lines = [l for l in out.strip().split("\n") if l.strip()]
+    raw_lines = [line for line in out.strip().split("\n") if line.strip()]
     if len(raw_lines) <= 1:
         return "✅ <b>Nessun evento registrato nel cluster.</b>", get_main_menu_markup()
 
-    warn_lines = [l for l in raw_lines[1:] if "Warning" in l]
+    warn_lines = [line for line in raw_lines[1:] if "Warning" in line]
     recent_lines = raw_lines[-10:] if len(raw_lines) > 10 else raw_lines[1:]
 
     msg = ["⚠️ <b>Eventi Recenti del Cluster</b>\n"]
@@ -478,7 +495,7 @@ def view_nodes() -> tuple[str, dict]:
     if ret != 0:
         return f"❌ Errore nodo: {out}", get_main_menu_markup()
 
-    ret_ver, out_ver = run_kubectl(["version", "--short"])
+    ret_ver, out_ver = run_kubectl(["version"])
     version_text = out_ver if ret_ver == 0 else ""
 
     text = (
@@ -499,6 +516,7 @@ def view_nodes() -> tuple[str, dict]:
 # Telegram Event Handlers
 # ==============================================================================
 
+
 def handle_callback(cb: dict):
     cb_id = cb["id"]
     from_id = cb["from"]["id"]
@@ -514,7 +532,9 @@ def handle_callback(cb: dict):
     answer_callback_query(cb_id)
 
     if data == "menu_main":
-        edit_message(chat_id, msg_id, "☸️ <b>Pannello di Controllo Cluster K3s</b>\nScegli un'operazione:", get_main_menu_markup())
+        edit_message(
+            chat_id, msg_id, "☸️ <b>Pannello di Controllo Cluster K3s</b>\nScegli un'operazione:", get_main_menu_markup()
+        )
     elif data == "menu_power":
         text, markup = view_power_menu()
         edit_message(chat_id, msg_id, text, markup)
@@ -550,7 +570,11 @@ def handle_callback(cb: dict):
         dep = data.split(":", 1)[1]
         edit_message(chat_id, msg_id, f"⏳ Riavvio in corso per <code>{html.escape(dep)}</code>...")
         ret, out = run_kubectl(["rollout", "restart", f"deployment/{dep}", "-n", DEFAULT_NAMESPACE])
-        res_text = f"✅ <b>Riavviato {html.escape(dep)}</b> con successo!" if ret == 0 else f"❌ <b>Errore riavvio {html.escape(dep)}:</b>\n<pre>{html.escape(out)}</pre>"
+        res_text = (
+            f"✅ <b>Riavviato {html.escape(dep)}</b> con successo!"
+            if ret == 0
+            else f"❌ <b>Errore riavvio {html.escape(dep)}:</b>\n<pre>{html.escape(out)}</pre>"
+        )
         edit_message(chat_id, msg_id, res_text, get_main_menu_markup())
     elif data == "menu_logs":
         text, markup = view_deployments_list(action="logs")
@@ -564,7 +588,10 @@ def handle_callback(cb: dict):
         markup = {
             "inline_keyboard": [
                 [{"text": "🔄 Aggiorna Log", "callback_data": f"logs:{dep}"}],
-                [{"text": "⬅️ Altre App", "callback_data": "menu_logs"}, {"text": "🏠 Menu", "callback_data": "menu_main"}]
+                [
+                    {"text": "⬅️ Altre App", "callback_data": "menu_logs"},
+                    {"text": "🏠 Menu", "callback_data": "menu_main"},
+                ],
             ]
         }
         edit_message(chat_id, msg_id, res_text, markup)
@@ -598,7 +625,7 @@ def handle_message(msg: dict):
             "• Spegnere e accendere tutti i servizi o i singoli componenti\n"
             "• Controllare lo stato dei pod e le risorse CPU/RAM\n"
             "• Verificare i link alle web app e leggere i log in diretta.",
-            get_main_menu_markup()
+            get_main_menu_markup(),
         )
     elif cmd in ["/power", "/on", "/off"]:
         text_p, markup_p = view_power_menu()
@@ -651,12 +678,17 @@ def handle_message(msg: dict):
         )
         send_message(chat_id, help_text)
     else:
-        send_message(chat_id, "Comando non riconosciuto. Digita <code>/menu</code> o <code>/help</code> per visualizzare le opzioni.", get_main_menu_markup())
+        send_message(
+            chat_id,
+            "Comando non riconosciuto. Digita <code>/menu</code> o <code>/help</code> per visualizzare le opzioni.",
+            get_main_menu_markup(),
+        )
 
 
 # ==============================================================================
 # Main Polling Loop
 # ==============================================================================
+
 
 def acquire_single_instance_lock():
     lock_file = "/tmp/cluster-bot.lock"
@@ -668,12 +700,12 @@ def acquire_single_instance_lock():
         lock_fd.write(str(os.getpid()))
         lock_fd.flush()
         return lock_fd
-    except (BlockingIOError, IOError):
+    except (OSError, BlockingIOError):
         print("\n" + "=" * 65)
         print("💡 [AVVISO] cluster-bot è GIÀ attivo in background via systemd!")
         print("=" * 65)
         print("Non serve tenerlo aperto nel terminale: puoi già usare")
-        print("il bot direttamente nella chat di Telegram (@YourClusterBot)!\n")
+        print("il bot direttamente dalla chat di Telegram!\n")
         print("• Per seguire i log in tempo reale:")
         print("  journalctl --user -u cluster-bot.service -f\n")
         print("• Per riavviarlo:")
@@ -683,7 +715,7 @@ def acquire_single_instance_lock():
 
 
 def main():
-    lock_handle = acquire_single_instance_lock()
+    acquire_single_instance_lock()
     logger.info("Avvio K3s Cluster Telegram Admin Bot...")
     last_update_id = 0
 
@@ -708,10 +740,7 @@ def main():
 
     while True:
         try:
-            updates = api_call("getUpdates", {
-                "offset": last_update_id + 1,
-                "timeout": 30
-            })
+            updates = api_call("getUpdates", {"offset": last_update_id + 1, "timeout": 30})
 
             if updates and updates.get("ok"):
                 for item in updates.get("result", []):

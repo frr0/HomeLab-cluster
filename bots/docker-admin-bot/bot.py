@@ -12,11 +12,9 @@ import urllib.request
 import urllib.error
 import subprocess
 import logging
+import re
 
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    level=logging.INFO
-)
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s", level=logging.INFO)
 logger = logging.getLogger("admin-bot")
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -26,7 +24,7 @@ def load_config():
     if not os.path.exists(CONFIG_PATH):
         logger.error(f"Config file not found at {CONFIG_PATH}")
         sys.exit(1)
-    with open(CONFIG_PATH, "r") as f:
+    with open(CONFIG_PATH) as f:
         return json.load(f)
 
 
@@ -40,12 +38,23 @@ BOT_TOKEN = CONFIG.get("bot_token", "").strip()
 WEBAPP_DIR = CONFIG.get("webapp_dir", "/home/workstation/HomeLab-cluster/docker")
 ALLOWED_USER_IDS = set(int(uid) for uid in CONFIG.get("allowed_user_ids", [123456789]))
 
+# Services defined in docker/docker-compose.yml, in display order.
+HOMELAB_SERVICES = (
+    "homepage",
+    "nextcloud",
+    "paperless-web",
+    "paperless-redis",
+    "firefly-app",
+    "firefly-db",
+    "firefly-importer",
+    "grafana",
+    "prometheus",
+    "node-exporter",
+)
+
 # WebApp registry: Container to Web UI mapping
 KNOWN_WEBAPPS = {
     "homepage": {"port": 30050, "protocol": "http", "label": "Homepage"},
-    "portainer": {"port": 9000, "protocol": "http", "label": "Portainer"},
-    "adguard-home": {"port": 8080, "protocol": "http", "label": "AdGuard Home"},
-    "adguard": {"port": 8080, "protocol": "http", "label": "AdGuard Home"},
     "nextcloud": {"port": 30080, "protocol": "http", "label": "Nextcloud"},
     "paperless-web": {"port": 30082, "protocol": "http", "label": "Paperless-ngx"},
     "paperless": {"port": 30082, "protocol": "http", "label": "Paperless-ngx"},
@@ -53,7 +62,7 @@ KNOWN_WEBAPPS = {
     "firefly": {"port": 30090, "protocol": "http", "label": "Firefly III"},
     "firefly-importer": {"port": 30091, "protocol": "http", "label": "Firefly Importer"},
     "grafana": {"port": 30030, "protocol": "http", "label": "Grafana"},
-    "prometheus": {"port": 9090, "protocol": "http", "label": "Prometheus"},
+    "prometheus": {"port": 30092, "protocol": "http", "label": "Prometheus"},
 }
 
 
@@ -63,14 +72,14 @@ def get_server_host():
     if conf.get("server_host"):
         return conf["server_host"].strip()
 
-    # Fallback: check TAILSCALE_IP in Webapp/.env
+    # Fallback: read SERVER_TAILSCALE_IP from the compose .env file
     env_path = os.path.join(WEBAPP_DIR, ".env")
     if os.path.exists(env_path):
         try:
-            with open(env_path, "r", encoding="utf-8") as f:
+            with open(env_path, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
-                    if line.startswith("TAILSCALE_IP=") and not line.startswith("#"):
+                    if line.startswith("SERVER_TAILSCALE_IP=") and not line.startswith("#"):
                         val = line.split("=", 1)[1].strip().strip('"').strip("'")
                         if val:
                             return val
@@ -123,17 +132,7 @@ def get_container_webapp(container_name):
 def get_all_webapps():
     """Retrieve all webapps along with their current container running state."""
     containers = {c["name"]: c for c in get_containers()}
-    order = [
-        "homepage",
-        "portainer",
-        "nextcloud",
-        "paperless-web",
-        "firefly-app",
-        "firefly-importer",
-        "adguard-home",
-        "grafana",
-        "prometheus"
-    ]
+    order = ["homepage", "nextcloud", "paperless-web", "firefly-app", "firefly-importer", "grafana", "prometheus"]
     webapps = []
     seen = set()
 
@@ -143,12 +142,9 @@ def get_all_webapps():
             seen.add(name)
             c_info = containers.get(name)
             is_running = (c_info["state"] == "running") if c_info else False
-            webapps.append({
-                "container_name": name,
-                "label": webapp["label"],
-                "url": webapp["url"],
-                "is_running": is_running
-            })
+            webapps.append(
+                {"container_name": name, "label": webapp["label"], "url": webapp["url"], "is_running": is_running}
+            )
 
     # Add any extra containers that have a webapp configured
     for c_name, c_info in containers.items():
@@ -156,12 +152,14 @@ def get_all_webapps():
             webapp = get_container_webapp(c_name)
             if webapp:
                 seen.add(c_name)
-                webapps.append({
-                    "container_name": c_name,
-                    "label": webapp["label"],
-                    "url": webapp["url"],
-                    "is_running": c_info["state"] == "running"
-                })
+                webapps.append(
+                    {
+                        "container_name": c_name,
+                        "label": webapp["label"],
+                        "url": webapp["url"],
+                        "is_running": c_info["state"] == "running",
+                    }
+                )
 
     return webapps
 
@@ -193,7 +191,7 @@ def telegram_api(method, payload=None, timeout=35):
 def get_host_stats():
     # CPU Load
     try:
-        with open("/proc/loadavg", "r") as f:
+        with open("/proc/loadavg") as f:
             load = f.read().split()[:3]
             load_str = " ".join(load)
     except Exception:
@@ -201,11 +199,11 @@ def get_host_stats():
 
     # RAM
     try:
-        with open("/proc/meminfo", "r") as f:
+        with open("/proc/meminfo") as f:
             lines = f.readlines()
         mem = {}
-        for l in lines:
-            parts = l.split(":")
+        for line in lines:
+            parts = line.split(":")
             if len(parts) == 2:
                 mem[parts[0].strip()] = int(parts[1].strip().split()[0])
         total_mb = mem.get("MemTotal", 0) // 1024
@@ -219,8 +217,8 @@ def get_host_stats():
     # Disk
     try:
         st = os.statvfs("/")
-        total_gb = (st.f_blocks * st.f_frsize) / (1024 ** 3)
-        avail_gb = (st.f_bavail * st.f_frsize) / (1024 ** 3)
+        total_gb = (st.f_blocks * st.f_frsize) / (1024**3)
+        avail_gb = (st.f_bavail * st.f_frsize) / (1024**3)
         used_gb = total_gb - avail_gb
         disk_pct = int((used_gb / total_gb) * 100) if total_gb else 0
         disk_str = f"{used_gb:.1f}GB / {total_gb:.1f}GB ({disk_pct}%)"
@@ -234,11 +232,7 @@ def get_webapp_services():
     """Retrieve all services defined in the Webapp docker-compose setup."""
     try:
         res = subprocess.run(
-            ["docker", "compose", "config", "--services"],
-            capture_output=True,
-            text=True,
-            cwd=WEBAPP_DIR,
-            timeout=10
+            ["docker", "compose", "config", "--services"], capture_output=True, text=True, cwd=WEBAPP_DIR, timeout=10
         )
         if res.returncode == 0:
             services = [s.strip() for s in res.stdout.strip().split("\n") if s.strip()]
@@ -248,20 +242,13 @@ def get_webapp_services():
         logger.debug(f"Error querying docker compose services: {e}")
 
     # Fallback to predefined list if compose command fails
-    return [
-        "homepage", "portainer", "nextcloud", "paperless-web", "paperless-redis",
-        "firefly-app", "firefly-db", "firefly-importer", "adguard-home",
-        "grafana", "prometheus", "node-exporter", "influxdb", "garmin-fetch-data"
-    ]
+    return list(HOMELAB_SERVICES)
 
 
 def get_containers():
     try:
         res = subprocess.run(
-            ["docker", "ps", "-a", "--format", "{{json .}}"],
-            capture_output=True,
-            text=True,
-            timeout=10
+            ["docker", "ps", "-a", "--format", "{{json .}}"], capture_output=True, text=True, timeout=10
         )
         existing = {}
         if res.returncode == 0:
@@ -276,7 +263,7 @@ def get_containers():
                             "state": c.get("State", "").lower(),
                             "image": c.get("Image", ""),
                             "ports": c.get("Ports", ""),
-                            "is_homelab": False
+                            "is_homelab": False,
                         }
                     except Exception:
                         pass
@@ -286,11 +273,7 @@ def get_containers():
         seen = set()
 
         # Preferred display order for HomeLab services
-        priority_order = [
-            "homepage", "portainer", "nextcloud", "paperless-web", "paperless-redis",
-            "firefly-app", "firefly-db", "firefly-importer", "adguard-home",
-            "grafana", "prometheus", "node-exporter", "influxdb", "garmin-fetch-data"
-        ]
+        priority_order = HOMELAB_SERVICES
 
         ordered_homelab = []
         for s in priority_order:
@@ -307,14 +290,9 @@ def get_containers():
                 item["is_homelab"] = True
                 containers.append(item)
             else:
-                containers.append({
-                    "name": s,
-                    "status": "Fermo (down)",
-                    "state": "down",
-                    "image": "",
-                    "ports": "",
-                    "is_homelab": True
-                })
+                containers.append(
+                    {"name": s, "status": "Fermo (down)", "state": "down", "image": "", "ports": "", "is_homelab": True}
+                )
 
         # Add any other non-homelab containers from docker ps -a
         for name, item in sorted(existing.items()):
@@ -327,16 +305,15 @@ def get_containers():
         return []
 
 
+# Docker container / compose service names: letters, digits, "_", "." and "-".
+# Callback data comes from Telegram, so it is validated before reaching subprocess.
+CONTAINER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
 def run_command(cmd, cwd=None, timeout=45):
+    """Run a command given as an argument list (never through a shell)."""
     try:
-        res = subprocess.run(
-            cmd,
-            shell=True,
-            capture_output=True,
-            text=True,
-            cwd=cwd,
-            timeout=timeout
-        )
+        res = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout)
         out = (res.stdout + "\n" + res.stderr).strip()
         return res.returncode == 0, out
     except Exception as e:
@@ -362,14 +339,18 @@ def build_main_menu():
         keyboard.append(row)
 
     # Actions row
-    keyboard.append([
-        {"text": "🌐 Elenco Web App", "callback_data": "webapps_list"},
-        {"text": "🔄 Aggiorna Stato", "callback_data": "refresh"}
-    ])
-    keyboard.append([
-        {"text": "🚀 Avvia Tutto", "callback_data": "compose_start"},
-        {"text": "🛑 Ferma Tutto", "callback_data": "compose_stop"}
-    ])
+    keyboard.append(
+        [
+            {"text": "🌐 Elenco Web App", "callback_data": "webapps_list"},
+            {"text": "🔄 Aggiorna Stato", "callback_data": "refresh"},
+        ]
+    )
+    keyboard.append(
+        [
+            {"text": "🚀 Avvia Tutto", "callback_data": "compose_start"},
+            {"text": "🛑 Ferma Tutto", "callback_data": "compose_stop"},
+        ]
+    )
 
     return text, {"inline_keyboard": keyboard}
 
@@ -427,21 +408,17 @@ def build_container_view(container_name):
     keyboard = []
     # If container has an associated webapp, add the direct URL button on top
     if webapp_info:
-        keyboard.append([
-            {"text": f"🌐 Apri {webapp_info['label']}", "url": webapp_info["url"]}
-        ])
+        keyboard.append([{"text": f"🌐 Apri {webapp_info['label']}", "url": webapp_info["url"]}])
 
-    keyboard.append([
-        {"text": "▶️ Avvia", "callback_data": f"start:{container_name}"},
-        {"text": "⏹️ Ferma", "callback_data": f"stop:{container_name}"},
-        {"text": "🔄 Riavvia", "callback_data": f"restart:{container_name}"}
-    ])
-    keyboard.append([
-        {"text": "📋 Log (ultime righe)", "callback_data": f"logs:{container_name}"}
-    ])
-    keyboard.append([
-        {"text": "🔙 Torna alla Lista", "callback_data": "menu"}
-    ])
+    keyboard.append(
+        [
+            {"text": "▶️ Avvia", "callback_data": f"start:{container_name}"},
+            {"text": "⏹️ Ferma", "callback_data": f"stop:{container_name}"},
+            {"text": "🔄 Riavvia", "callback_data": f"restart:{container_name}"},
+        ]
+    )
+    keyboard.append([{"text": "📋 Log (ultime righe)", "callback_data": f"logs:{container_name}"}])
+    keyboard.append([{"text": "🔙 Torna alla Lista", "callback_data": "menu"}])
 
     return text, {"inline_keyboard": keyboard}
 
@@ -455,95 +432,124 @@ def handle_callback_query(cq):
     msg_id = msg.get("message_id")
 
     if not is_user_allowed(from_user):
-        telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "⛔ Accesso non autorizzato!", "show_alert": True})
+        telegram_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cq_id, "text": "⛔ Accesso non autorizzato!", "show_alert": True},
+        )
+        return
+
+    if ":" in data and not CONTAINER_NAME_RE.fullmatch(data.split(":", 1)[1]):
+        logger.warning(f"Rejected callback with invalid container name: {data!r}")
+        telegram_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cq_id, "text": "Nome container non valido.", "show_alert": True},
+        )
         return
 
     if data == "menu" or data == "refresh":
         text, reply_markup = build_main_menu()
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Aggiornato!"})
 
     elif data == "webapps_list":
         text, reply_markup = build_webapps_view()
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id})
 
     elif data.startswith("select:"):
         c_name = data.split(":", 1)[1]
         text, reply_markup = build_container_view(c_name)
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id})
 
     elif data.startswith("start:"):
         c_name = data.split(":", 1)[1]
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": f"Avvio di {c_name}..."})
-        success, out = run_command(f"docker start {c_name}")
+        success, out = run_command(["docker", "start", c_name])
         if not success:
             logger.info(f"docker start {c_name} non riuscito ({out}). Tento docker compose up -d {c_name}...")
-            run_command(f"docker compose up -d {c_name}", cwd=WEBAPP_DIR)
+            run_command(["docker", "compose", "up", "-d", c_name], cwd=WEBAPP_DIR)
         time.sleep(1.5)
         text, reply_markup = build_container_view(c_name)
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
 
     elif data.startswith("stop:"):
         c_name = data.split(":", 1)[1]
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": f"Arresto di {c_name}..."})
-        run_command(f"docker stop {c_name}")
+        run_command(["docker", "stop", c_name])
         time.sleep(1)
         text, reply_markup = build_container_view(c_name)
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
 
     elif data.startswith("restart:"):
         c_name = data.split(":", 1)[1]
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": f"Riavvio di {c_name}..."})
-        success, out = run_command(f"docker restart {c_name}")
+        success, out = run_command(["docker", "restart", c_name])
         if not success:
             logger.info(f"docker restart {c_name} non riuscito ({out}). Tento docker compose up -d {c_name}...")
-            run_command(f"docker compose up -d --force-recreate {c_name}", cwd=WEBAPP_DIR)
+            run_command(["docker", "compose", "up", "-d", "--force-recreate", c_name], cwd=WEBAPP_DIR)
         time.sleep(1.5)
         text, reply_markup = build_container_view(c_name)
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
 
     elif data.startswith("logs:"):
         c_name = data.split(":", 1)[1]
         telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Recupero log..."})
-        success, logs = run_command(f"docker logs --tail 25 {c_name}")
+        success, logs = run_command(["docker", "logs", "--tail", "25", c_name])
         if not success or not logs:
             logs = "Nessun log disponibile o container non ancora creato/avviato."
         # Limit text length for telegram
@@ -553,49 +559,64 @@ def handle_callback_query(cq):
         keyboard = [
             [{"text": "🔄 Aggiorna Log", "callback_data": f"logs:{c_name}"}],
             [{"text": f"🔙 Torna a {c_name}", "callback_data": f"select:{c_name}"}],
-            [{"text": "🏠 Menu Principale", "callback_data": "menu"}]
+            [{"text": "🏠 Menu Principale", "callback_data": "menu"}],
         ]
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": {"inline_keyboard": keyboard}
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": {"inline_keyboard": keyboard},
+            },
+        )
 
     elif data == "compose_start":
-        telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Avvio di tutte le webapp in corso...", "show_alert": True})
+        telegram_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cq_id, "text": "Avvio di tutte le webapp in corso...", "show_alert": True},
+        )
         manage_script = os.path.join(WEBAPP_DIR, "manage.sh")
         if os.path.exists(manage_script):
-            run_command(f"{manage_script} start", cwd=WEBAPP_DIR)
+            run_command([manage_script, "start"], cwd=WEBAPP_DIR)
         else:
-            run_command("docker compose up -d", cwd=WEBAPP_DIR)
+            run_command(["docker", "compose", "up", "-d"], cwd=WEBAPP_DIR)
         time.sleep(2)
         text, reply_markup = build_main_menu()
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
 
     elif data == "compose_stop":
-        telegram_api("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Arresto di tutte le webapp in corso...", "show_alert": True})
+        telegram_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cq_id, "text": "Arresto di tutte le webapp in corso...", "show_alert": True},
+        )
         manage_script = os.path.join(WEBAPP_DIR, "manage.sh")
         if os.path.exists(manage_script):
-            run_command(f"{manage_script} stop", cwd=WEBAPP_DIR)
+            run_command([manage_script, "stop"], cwd=WEBAPP_DIR)
         else:
-            run_command("docker compose stop", cwd=WEBAPP_DIR)
+            run_command(["docker", "compose", "stop"], cwd=WEBAPP_DIR)
         time.sleep(2)
         text, reply_markup = build_main_menu()
-        telegram_api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "editMessageText",
+            {
+                "chat_id": chat_id,
+                "message_id": msg_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": reply_markup,
+            },
+        )
 
 
 def handle_message(msg):
@@ -604,49 +625,49 @@ def handle_message(msg):
     text = msg.get("text", "").strip()
 
     if not is_user_allowed(from_user):
-        telegram_api("sendMessage", {
-            "chat_id": chat_id,
-            "text": f"⛔ *Accesso Negato.*\nIl tuo ID utente `{from_user}` non è autorizzato ad inviare comandi a questo server.",
-            "parse_mode": "Markdown"
-        })
+        telegram_api(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": f"⛔ *Accesso Negato.*\nIl tuo ID utente `{from_user}` non è autorizzato ad inviare comandi a questo server.",
+                "parse_mode": "Markdown",
+            },
+        )
         return
 
     if text in ["/start", "/menu", "menu", "status"]:
         menu_text, reply_markup = build_main_menu()
-        telegram_api("sendMessage", {
-            "chat_id": chat_id,
-            "text": menu_text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "sendMessage",
+            {"chat_id": chat_id, "text": menu_text, "parse_mode": "Markdown", "reply_markup": reply_markup},
+        )
 
     elif text in ["/webapps", "/links", "webapps", "links"]:
         webapps_text, reply_markup = build_webapps_view()
-        telegram_api("sendMessage", {
-            "chat_id": chat_id,
-            "text": webapps_text,
-            "parse_mode": "Markdown",
-            "reply_markup": reply_markup
-        })
+        telegram_api(
+            "sendMessage",
+            {"chat_id": chat_id, "text": webapps_text, "parse_mode": "Markdown", "reply_markup": reply_markup},
+        )
 
     elif text == "/stats":
         stats = get_host_stats()
-        telegram_api("sendMessage", {
-            "chat_id": chat_id,
-            "text": f"🖥️ *Statistiche Host:*\n\n{stats}",
-            "parse_mode": "Markdown"
-        })
+        telegram_api(
+            "sendMessage", {"chat_id": chat_id, "text": f"🖥️ *Statistiche Host:*\n\n{stats}", "parse_mode": "Markdown"}
+        )
 
     else:
-        telegram_api("sendMessage", {
-            "chat_id": chat_id,
-            "text": "👋 Comandi disponibili:\n• /menu - Visualizza i container e le azioni\n• /webapps - Elenco dei link a tutte le webapp\n• /stats - Statistiche di carico host",
-            "parse_mode": "Markdown"
-        })
+        telegram_api(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": "👋 Comandi disponibili:\n• /menu - Visualizza i container e le azioni\n• /webapps - Elenco dei link a tutte le webapp\n• /stats - Statistiche di carico host",
+                "parse_mode": "Markdown",
+            },
+        )
 
 
 def main():
-    if not BOT_TOKEN or BOT_TOKEN == "INSERISCI_IL_TUO_BOT_TOKEN_QUI":
+    if not BOT_TOKEN or "YOUR_TELEGRAM_BOT_TOKEN" in BOT_TOKEN:
         logger.error("Token Telegram mancante in config.json! Inserisci il token creato con @BotFather.")
         print("\n[ERRORE] Inserisci il tuo Bot Token in config.json!\n")
         return

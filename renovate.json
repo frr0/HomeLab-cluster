@@ -1,0 +1,42 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^k8s-manifests/.+\\.yaml$/"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Nextcloud: one major at a time, never automerge",
+      "matchPackageNames": [
+        "nextcloud"
+      ],
+      "separateMultipleMajor": true
+    },
+    {
+      "description": "Stay on the MariaDB 10.11 LTS line",
+      "matchPackageNames": [
+        "mariadb"
+      ],
+      "allowedVersions": "/^10\\.11\\./"
+    },
+    {
+      "description": "Stay on Redis 7.4",
+      "matchPackageNames": [
+        "redis"
+      ],
+      "allowedVersions": "/^7\\.4\\./"
+    },
+    {
+      "description": "Firefly III tags look like version-X.Y.Z",
+      "matchPackageNames": [
+        "fireflyiii/core",
+        "fireflyiii/data-importer"
+      ],
+      "versioning": "regex:^version-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    }
+  ]
+}

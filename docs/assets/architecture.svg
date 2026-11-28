@@ -217,7 +217,7 @@
 <path fill="#21262d" stroke="#8b949e" stroke-width="1.5" d="M1456,-479.46C1456,-484.06 1412.64,-487.79 1359.25,-487.79 1305.86,-487.79 1262.5,-484.06 1262.5,-479.46 1262.5,-479.46 1262.5,-404.54 1262.5,-404.54 1262.5,-399.94 1305.86,-396.21 1359.25,-396.21 1412.64,-396.21 1456,-399.94 1456,-404.54 1456,-404.54 1456,-479.46 1456,-479.46"/>
 <path fill="none" stroke="#8b949e" stroke-width="1.5" d="M1456,-479.46C1456,-474.87 1412.64,-471.14 1359.25,-471.14 1305.86,-471.14 1262.5,-474.87 1262.5,-479.46"/>
 <text xml:space="preserve" text-anchor="middle" x="1359.25" y="-454.05" font-family="Helvetica,Arial,sans-serif" font-size="11.00" fill="#f0f6fc">Host Persistent Storage (LVM)</text>
-<text xml:space="preserve" text-anchor="middle" x="1359.25" y="-442.8" font-family="Helvetica,Arial,sans-serif" font-size="11.00" fill="#f0f6fc">/home/server/Progetti/HomeLab/</text>
+<text xml:space="preserve" text-anchor="middle" x="1359.25" y="-442.8" font-family="Helvetica,Arial,sans-serif" font-size="11.00" fill="#f0f6fc">/home/server/homelab-storage/</text>
 <text xml:space="preserve" text-anchor="middle" x="1359.25" y="-431.55" font-family="Helvetica,Arial,sans-serif" font-size="11.00" fill="#f0f6fc">• Database Data &#160;• User Media</text>
 <text xml:space="preserve" text-anchor="middle" x="1359.25" y="-420.3" font-family="Helvetica,Arial,sans-serif" font-size="11.00" fill="#f0f6fc">• Application Configs</text>
 </g>

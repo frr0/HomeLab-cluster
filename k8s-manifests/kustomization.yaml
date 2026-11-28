@@ -1,0 +1,32 @@
+# Everything Argo CD syncs. Files in bootstrap/ (secret template, the
+# Application itself) are applied once by hand and are deliberately not listed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: homelab
+    includeSelectors: false
+
+resources:
+  - 00-namespaces.yaml
+  - headlamp.yaml
+  - cluster-bot-rbac.yaml
+  - homepage.yaml
+  - nextcloud.yaml
+  - paperless.yaml
+  - firefly.yaml
+  - backup.yaml
+  - monitoring.yaml
+
+# Generated ConfigMaps get a content hash in their name, so editing a config
+# file rolls the Deployment that mounts it automatically.
+configMapGenerator:
+  - name: prometheus-config
+    namespace: homelab
+    files:
+      - prometheus.yml=config/prometheus.yml
+  - name: grafana-datasources
+    namespace: homelab
+    files:
+      - prometheus.yaml=config/grafana-datasources.yaml

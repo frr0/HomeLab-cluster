@@ -1,0 +1,55 @@
+# Logical dump of the Firefly III database to the host backup directory.
+# The server is often powered off, so instead of a single nightly run this
+# fires every 6 hours and writes one file per day (later runs overwrite it).
+# The backups directory is then shipped off-site (see docs/operations-runbook.md).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: firefly-db-backup
+  namespace: homelab
+spec:
+  schedule: "0 */6 * * *"
+  startingDeadlineSeconds: 3600
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          containers:
+            - name: dump
+              image: mariadb:10.11.20
+              command: ["bash", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+                  out="/backup/firefly-$(date +%F).sql.gz"
+                  mariadb-dump -h firefly-db -u root --single-transaction --routines firefly | gzip > "${out}.tmp"
+                  mv "${out}.tmp" "${out}"
+                  find /backup -name 'firefly-*.sql.gz' -mtime +14 -delete
+                  ls -lh /backup
+              env:
+                - name: MYSQL_PWD   # read by mariadb-dump, keeps the password off the command line
+                  valueFrom:
+                    secretKeyRef:
+                      name: homelab-secrets
+                      key: FIREFLY_DB_ROOT_PASSWORD
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+          volumes:
+            - name: backup
+              hostPath:
+                path: /home/server/homelab-storage/backups/firefly
+                type: DirectoryOrCreate
